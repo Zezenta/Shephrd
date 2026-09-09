@@ -243,9 +243,6 @@ class ShepherdCoordinator:
                 continue
 
             cwd = agent.get("cwd", "")
-            if "herdr-whatsapp" in cwd:
-                continue
-
             ws_id = agent.get("workspace_id")
             ws = workspaces.get(ws_id, {})
             ws_label = ws.get("label") or os.path.basename(cwd) or "workspace"
@@ -355,10 +352,6 @@ class ShepherdCoordinator:
             if not pane_id:
                 continue
             active_pane_ids.add(pane_id)
-
-            cwd = agent.get("cwd", "")
-            if "herdr-whatsapp" in cwd:
-                continue
 
             status = agent.get("agent_status")
             seq = agent.get("state_change_seq", 0)
