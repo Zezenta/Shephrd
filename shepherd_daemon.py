@@ -1,0 +1,502 @@
+#!/home/user/.hermes/hermes-agent/venv/bin/python
+"""
+Shepherd: Herdr-to-WhatsApp Community Multi-Agent Coordinator Daemon
+
+Connects Herdr agents to dedicated WhatsApp group chats inside the "Shepherd"
+Community container (120363000000000008@g.us).
+- Automatically provisions WhatsApp groups for each detected agent in Herdr.
+- Fingerprints agents by Session ID and workspace so resumes link to the same chat.
+- Bi-directional routing: WhatsApp messages route to `herdr agent prompt`.
+- Syncs desktop user prompts with `[PROMPT]` prefix.
+- Notifies and handles approval dialogs when agents are `blocked`.
+- Reports turn completions when agents become `done`.
+"""
+
+import asyncio
+import json
+import logging
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from aiohttp import web
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] [Shepherd] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger("shepherd")
+
+# Configuration
+COMMUNITY_JID = "120363000000000008@g.us"
+USER_PHONE = "15550000001@s.whatsapp.net"
+USER_LID = "10000000000001@lid"
+BRIDGE_BASE_URL = os.environ.get("WHATSAPP_BRIDGE_URL", "http://127.0.0.1:3100")
+HERDR_SOCK_PATH = os.path.expanduser("~/.config/herdr/herdr.sock")
+REGISTRY_FILE = os.path.expanduser("~/Desktop/Coding/herdr-whatsapp/shepherd_registry.json")
+WEBHOOK_PORT = int(os.environ.get("SHEPHERD_WEBHOOK_PORT", 3150))
+WEBHOOK_URL = f"http://127.0.0.1:{WEBHOOK_PORT}/webhook"
+
+
+class ShepherdRegistry:
+    def __init__(self, filepath: str):
+        self.filepath = filepath
+        self.data = self._load()
+
+    def _load(self) -> dict:
+        if os.path.exists(self.filepath):
+            try:
+                with open(self.filepath, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception as e:
+                logger.error(f"Failed to load registry: {e}")
+        return {"agents": {}, "community_jid": COMMUNITY_JID}
+
+    def save(self):
+        try:
+            with open(self.filepath, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, indent=2, ensure_ascii=False)
+        except Exception as e:
+            logger.error(f"Failed to save registry: {e}")
+
+    def get_by_fingerprint(self, fp: str) -> dict | None:
+        return self.data.get("agents", {}).get(fp)
+
+    def get_by_group_jid(self, group_jid: str) -> tuple[str, dict] | tuple[None, None]:
+        for fp, entry in self.data.get("agents", {}).items():
+            if entry.get("group_jid") == group_jid:
+                return fp, entry
+        return None, None
+
+    def register_agent(self, fp: str, entry: dict):
+        if "agents" not in self.data:
+            self.data["agents"] = {}
+        self.data["agents"][fp] = entry
+        self.save()
+
+
+class HerdrClient:
+    """Client for interacting with Herdr over UNIX domain socket and CLI."""
+
+    def __init__(self, sock_path: str):
+        self.sock_path = sock_path
+
+    async def send_socket_request(self, method: str, params: dict, req_id: str = "shepherd_req") -> dict:
+        reader, writer = await asyncio.open_unix_connection(self.sock_path)
+        try:
+            req = {"id": req_id, "method": method, "params": params}
+            payload = (json.dumps(req) + "\n").encode("utf-8")
+            writer.write(payload)
+            await writer.drain()
+
+            raw_data = await reader.readline()
+            if not raw_data:
+                return {}
+            return json.loads(raw_data.decode("utf-8"))
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def get_snapshot(self) -> dict:
+        res = await self.send_socket_request("session.snapshot", {})
+        return res.get("result", {}).get("snapshot", {})
+
+    async def list_agents(self) -> list[dict]:
+        proc = await asyncio.create_subprocess_exec(
+            "herdr", "agent", "list",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await proc.communicate()
+        try:
+            data = json.loads(stdout.decode("utf-8"))
+            return data.get("result", {}).get("agents", [])
+        except Exception:
+            return []
+
+    async def prompt_agent(self, target: str, text: str) -> bool:
+        """Sends text to agent pane via herdr agent prompt."""
+        proc = await asyncio.create_subprocess_exec(
+            "herdr", "agent", "prompt", target, text,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await proc.communicate()
+        if proc.returncode != 0:
+            logger.warning(f"herdr agent prompt {target} failed: {stderr.decode('utf-8')}")
+            # Fallback to pane run
+            p_fallback = await asyncio.create_subprocess_exec(
+                "herdr", "pane", "run", target, text,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await p_fallback.communicate()
+            return p_fallback.returncode == 0
+        return True
+
+    async def send_keys_agent(self, target: str, *keys: str) -> bool:
+        proc = await asyncio.create_subprocess_exec(
+            "herdr", "agent", "send-keys", target, *keys,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await proc.communicate()
+        return proc.returncode == 0
+
+    async def read_agent(self, target: str, lines: int = 60) -> str:
+        proc = await asyncio.create_subprocess_exec(
+            "herdr", "agent", "read", target, "--source", "recent-unwrapped", "--lines", str(lines),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await proc.communicate()
+        return stdout.decode("utf-8", errors="replace")
+
+
+class WhatsAppClient:
+    """Client for calling the WhatsApp bridge endpoints."""
+
+    def __init__(self, base_url: str):
+        self.base_url = base_url
+
+    async def _post_json(self, endpoint: str, body: dict) -> dict:
+        url = f"{self.base_url}{endpoint}"
+        data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self._sync_req, req)
+
+    async def _get_json(self, endpoint: str) -> dict:
+        url = f"{self.base_url}{endpoint}"
+        req = urllib.request.Request(url, method="GET")
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self._sync_req, req)
+
+    def _sync_req(self, req) -> dict:
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as e:
+            logger.error(f"HTTP request to bridge failed ({req.full_url}): {e}")
+            return {"error": str(e)}
+
+    async def register_webhook(self, url: str) -> bool:
+        res = await self._post_json("/shepherd/webhook", {"url": url})
+        return res.get("success", False)
+
+    async def create_community_group(self, subject: str, participants: list[str], community_jid: str) -> dict:
+        return await self._post_json("/community/create-group", {
+            "subject": subject,
+            "participants": participants,
+            "communityJid": community_jid,
+        })
+
+    async def send_message(self, chat_id: str, message: str) -> bool:
+        res = await self._post_json("/send", {"chatId": chat_id, "message": message})
+        return res.get("success", False)
+
+    async def get_groups(self) -> dict:
+        return await self._get_json("/groups")
+
+
+class ShepherdCoordinator:
+    def __init__(self):
+        self.registry = ShepherdRegistry(REGISTRY_FILE)
+        self.herdr = HerdrClient(HERDR_SOCK_PATH)
+        self.whatsapp = WhatsAppClient(BRIDGE_BASE_URL)
+        self.last_seen_output = {}  # pane_id -> text
+        self.last_seen_status = {}  # pane_id -> status
+        self.last_seen_seq = {}     # pane_id -> seq
+
+    def compute_fingerprint(self, agent_dict: dict, workspace_dict: dict = None) -> str:
+        """Computes a stable fingerprint for an agent."""
+        agent_kind = agent_dict.get("agent") or "unknown"
+        agent_session = agent_dict.get("agent_session") or {}
+        sess_val = agent_session.get("value")
+
+        if sess_val:
+            return f"{agent_kind}:{sess_val}"
+
+        cwd = agent_dict.get("cwd") or (workspace_dict.get("label") if workspace_dict else "general")
+        tab_id = agent_dict.get("tab_id") or "t1"
+        return f"{agent_kind}:{cwd}:{tab_id}"
+
+    async def sync_agents(self):
+        """Discovers running Herdr agents, registers them, and provisions WhatsApp groups."""
+        agents = await self.herdr.list_agents()
+        snapshot = await self.herdr.get_snapshot()
+        workspaces = {w["workspace_id"]: w for w in snapshot.get("workspaces", [])}
+
+        for agent in agents:
+            pane_id = agent.get("pane_id")
+            if not pane_id:
+                continue
+
+            cwd = agent.get("cwd", "")
+            if "herdr-whatsapp" in cwd:
+                continue
+
+            ws_id = agent.get("workspace_id")
+            ws = workspaces.get(ws_id, {})
+            ws_label = ws.get("label") or os.path.basename(cwd) or "workspace"
+            agent_kind = agent.get("agent") or "agent"
+
+            fp = self.compute_fingerprint(agent, ws)
+            existing = self.registry.get_by_fingerprint(fp)
+
+            if existing:
+                if existing.get("active_pane_id") != pane_id or existing.get("status") == "offline":
+                    old_status = existing.get("status")
+                    existing["active_pane_id"] = pane_id
+                    existing["workspace_id"] = ws_id
+                    existing["tab_id"] = agent.get("tab_id")
+                    existing["cwd"] = cwd
+                    existing["status"] = "online"
+                    existing["last_active_at"] = time.time()
+                    self.registry.save()
+
+                    if old_status == "offline":
+                        await self.whatsapp.send_message(
+                            existing["group_jid"],
+                            f"🟢 *[Shepherd]* Agent reconnected in workspace *{ws_label}* (pane `{pane_id}`). Direct link active."
+                        )
+            else:
+                group_title = f"📁 {ws_label} ({agent_kind.capitalize()})"
+                logger.info(f"Provisioning new WhatsApp group '{group_title}' for fingerprint: {fp}")
+
+                res = await self.whatsapp.create_community_group(
+                    subject=group_title,
+                    participants=[USER_PHONE],
+                    community_jid=COMMUNITY_JID,
+                )
+
+                group = res.get("group")
+                if group and group.get("id"):
+                    group_jid = group["id"]
+                    entry = {
+                        "group_jid": group_jid,
+                        "group_name": group_title,
+                        "workspace": ws_label,
+                        "workspace_id": ws_id,
+                        "cwd": cwd,
+                        "tab_id": agent.get("tab_id"),
+                        "active_pane_id": pane_id,
+                        "agent_kind": agent_kind,
+                        "session_id": (agent.get("agent_session") or {}).get("value"),
+                        "fingerprint": fp,
+                        "status": "online",
+                        "created_at": time.time(),
+                        "last_active_at": time.time(),
+                    }
+                    self.registry.register_agent(fp, entry)
+
+                    await self.whatsapp.send_message(
+                        group_jid,
+                        f"🐑 *[Shepherd]* Direct line established with *{ws_label} ({agent_kind})*.\n"
+                        f"• Workspace: `{cwd}`\n"
+                        f"• Pane: `{pane_id}`\n\n"
+                        f"Messages sent here route directly to this agent. When you type on your computer, desktop prompts will appear with `[PROMPT]`."
+                    )
+                else:
+                    logger.error(f"Failed to create community group for {group_title}: {res}")
+
+    async def handle_whatsapp_message(self, data: dict) -> bool:
+        """Handles incoming messages sent from WhatsApp into one of the agent groups."""
+        chat_id = data.get("chatId")
+        if not chat_id or not chat_id.endswith("@g.us"):
+            return False
+
+        fp, entry = self.registry.get_by_group_jid(chat_id)
+        if not entry:
+            return False
+
+        body = (data.get("body") or "").strip()
+        if not body:
+            return True
+
+        sender_id = data.get("senderId", "")
+        is_from_user = (
+            USER_PHONE in sender_id
+            or USER_LID in sender_id
+            or not data.get("fromMe", False)
+        )
+
+        if not is_from_user:
+            return True
+
+        target_pane = entry.get("active_pane_id")
+        logger.info(f"Routing WhatsApp message from '{chat_id}' to pane '{target_pane}': {body}")
+
+        last_status = self.last_seen_status.get(target_pane)
+        if last_status == "blocked":
+            await self.herdr.prompt_agent(target_pane, body)
+        else:
+            await self.herdr.prompt_agent(target_pane, body)
+
+        return True
+
+    async def poll_agent_terminal_changes(self):
+        """Polls active agent panes in Herdr for state transitions, questions, and completions."""
+        agents = await self.herdr.list_agents()
+        active_pane_ids = set()
+
+        for agent in agents:
+            pane_id = agent.get("pane_id")
+            if not pane_id:
+                continue
+            active_pane_ids.add(pane_id)
+
+            cwd = agent.get("cwd", "")
+            if "herdr-whatsapp" in cwd:
+                continue
+
+            status = agent.get("agent_status")
+            seq = agent.get("state_change_seq", 0)
+            prev_status = self.last_seen_status.get(pane_id)
+            prev_seq = self.last_seen_seq.get(pane_id, -1)
+
+            entry = None
+            for fp_key, e in self.registry.data.get("agents", {}).items():
+                if e.get("active_pane_id") == pane_id:
+                    entry = e
+                    break
+
+            if not entry:
+                continue
+
+            group_jid = entry.get("group_jid")
+
+            # Check for turn completion (done)
+            if status == "done" and prev_status != "done":
+                output = await self.herdr.read_agent(pane_id, lines=40)
+                cleaned = self._extract_latest_response(output)
+                if cleaned:
+                    await self.whatsapp.send_message(group_jid, cleaned)
+
+            # Check for blocked / approval state
+            elif status == "blocked" and prev_status != "blocked":
+                output = await self.herdr.read_agent(pane_id, lines=25)
+                question = self._extract_question_dialog(output)
+                await self.whatsapp.send_message(
+                    group_jid,
+                    f"⚠️ *[Approval Needed]*\n\n{question}\n\n_(Reply directly here to respond)_"
+                )
+
+            # Check for user prompt entered directly in the terminal on desktop
+            elif status == "working" and prev_status != "working":
+                output = await self.herdr.read_agent(pane_id, lines=15)
+                prompt = self._extract_desktop_prompt(output)
+                if prompt and prompt != entry.get("last_dispatched_prompt"):
+                    entry["last_dispatched_prompt"] = prompt
+                    await self.whatsapp.send_message(
+                        group_jid,
+                        f"[PROMPT]\n{prompt}"
+                    )
+
+            self.last_seen_status[pane_id] = status
+            self.last_seen_seq[pane_id] = seq
+
+        for fp, entry in self.registry.data.get("agents", {}).items():
+            active_pane = entry.get("active_pane_id")
+            if active_pane and active_pane not in active_pane_ids and entry.get("status") == "online":
+                entry["status"] = "offline"
+                self.registry.save()
+                logger.info(f"Agent '{entry.get('group_name')}' went offline.")
+
+    def _extract_desktop_prompt(self, raw_output: str) -> str | None:
+        """Extracts the user prompt line from recent terminal unwrapped output."""
+        lines = [l.strip() for l in raw_output.splitlines() if l.strip()]
+        for line in reversed(lines):
+            if line.startswith("› ") or line.startswith("> "):
+                clean = line[2:].strip()
+                if clean and not clean.startswith("Ask") and not clean.startswith("gemini"):
+                    return clean
+        return None
+
+    def _extract_question_dialog(self, raw_output: str) -> str:
+        lines = [l.strip() for l in raw_output.splitlines() if l.strip()]
+        return "\n".join(lines[-8:]) if lines else "Agent is waiting for input."
+
+    def _extract_latest_response(self, raw_output: str) -> str:
+        lines = raw_output.splitlines()
+        trimmed = "\n".join(lines[-35:]).strip()
+        return trimmed if trimmed else "Task completed."
+
+
+coordinator = ShepherdCoordinator()
+
+async def webhook_handler(request: web.Request) -> web.Response:
+    try:
+        data = await request.json()
+        handled = await coordinator.handle_whatsapp_message(data)
+        return web.json_response({"handled": handled})
+    except Exception as e:
+        logger.error(f"Webhook error: {e}")
+        return web.json_response({"handled": False, "error": str(e)})
+
+
+async def background_sync_loop():
+    while True:
+        try:
+            await coordinator.sync_agents()
+            await coordinator.poll_agent_terminal_changes()
+        except Exception as e:
+            logger.error(f"Error in sync loop: {e}")
+        await asyncio.sleep(2)
+
+
+async def init_app():
+    app = web.Application()
+    app.router.add_post("/webhook", webhook_handler)
+    return app
+
+
+async def main():
+    logger.info("Starting Shepherd Coordinator...")
+    
+    registered = await coordinator.whatsapp.register_webhook(WEBHOOK_URL)
+    logger.info(f"Registered webhook with WhatsApp Bridge on port 3100: {registered}")
+
+    # Seed the test group we already created if not present
+    fp_seed = "codex:/home/user/Desktop/Coding/budget-app:t1"
+    if not coordinator.registry.get_by_fingerprint(fp_seed):
+        coordinator.registry.register_agent(fp_seed, {
+            "group_jid": "120363000000000007@g.us",
+            "group_name": "📁 budget-app (Codex)",
+            "workspace": "budget-app",
+            "workspace_id": "w5",
+            "cwd": "/home/user/Desktop/Coding/budget-app",
+            "tab_id": "w5:t1",
+            "active_pane_id": "w5:p1",
+            "agent_kind": "codex",
+            "session_id": "01a056dc-50e6-73a3-80ad-8e557a8a1c57",
+            "fingerprint": fp_seed,
+            "status": "online",
+            "created_at": time.time(),
+            "last_active_at": time.time(),
+        })
+
+    await coordinator.sync_agents()
+
+    app = await init_app()
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", WEBHOOK_PORT)
+    await site.start()
+    logger.info(f"Shepherd Webhook listening on http://127.0.0.1:{WEBHOOK_PORT}/webhook")
+
+    await background_sync_loop()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
