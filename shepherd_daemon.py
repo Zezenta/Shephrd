@@ -334,7 +334,16 @@ class ShepherdCoordinator:
         target_pane = entry.get("active_pane_id")
         logger.info(f"Routing WhatsApp message from '{chat_id}' to pane '{target_pane}': {body}")
 
-        entry["last_wa_message"] = body
+        clean_body = body.strip()
+        entry["wa_in_flight"] = True
+        entry["last_wa_message"] = clean_body
+        entry["last_wa_timestamp"] = time.time()
+        entry["last_dispatched_prompt"] = clean_body
+        wa_prompts = entry.setdefault("wa_prompts", [])
+        wa_prompts.append(clean_body)
+        if len(wa_prompts) > 30:
+            wa_prompts.pop(0)
+
         last_status = self.last_seen_status.get(target_pane)
         if last_status == "blocked":
             await self.herdr.prompt_agent(target_pane, body)
@@ -376,28 +385,54 @@ class ShepherdCoordinator:
                 cleaned = self._extract_latest_response(output)
                 if cleaned and cleaned != entry.get("last_sent_response"):
                     entry["last_sent_response"] = cleaned
+                    entry["wa_in_flight"] = False
+                    logger.info(f"Sending completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
                     await self.whatsapp.send_message(group_jid, cleaned)
 
             # Check for blocked / approval state
             elif status == "blocked" and prev_status != "blocked":
                 output = await self.herdr.read_agent(pane_id, lines=30)
                 question = self._extract_question_dialog(output)
+                logger.info(f"Pane '{pane_id}' blocked; sending approval request to WhatsApp ({group_jid})")
                 await self.whatsapp.send_message(
                     group_jid,
                     f"⚠️ *[Approval Needed]*\n\n{question}\n\n_(Reply directly here to respond)_"
                 )
 
-            # Check for user prompt entered directly in the terminal on desktop
+            # Check for user prompt entered directly in the terminal on desktop (NOT from WhatsApp)
             elif status == "working" and prev_status not in ("working", None):
-                output = await self.herdr.read_agent(pane_id, lines=20)
+                output = await self.herdr.read_agent(pane_id, lines=25)
                 prompt = self._extract_desktop_prompt(output)
-                last_wa = entry.get("last_wa_message")
-                if prompt and prompt != entry.get("last_dispatched_prompt") and prompt != last_wa:
-                    entry["last_dispatched_prompt"] = prompt
-                    await self.whatsapp.send_message(
-                        group_jid,
-                        f"[PROMPT]\n{prompt}"
-                    )
+                if prompt:
+                    prompt_clean = prompt.strip()
+                    wa_prompts = entry.get("wa_prompts", [])
+
+                    # Check if this prompt originated from WhatsApp
+                    is_wa_prompt = False
+                    if entry.get("wa_in_flight", False):
+                        is_wa_prompt = True
+                    elif time.time() - entry.get("last_wa_timestamp", 0) < 60:
+                        is_wa_prompt = True
+                    else:
+                        for wp in wa_prompts[-15:]:
+                            if (
+                                prompt_clean == wp
+                                or (len(wp) > 10 and wp.startswith(prompt_clean[:25]))
+                                or (len(prompt_clean) > 10 and prompt_clean.startswith(wp[:25]))
+                            ):
+                                is_wa_prompt = True
+                                break
+
+                    if is_wa_prompt:
+                        # Seen from WhatsApp; update last_dispatched_prompt so we never send it
+                        entry["last_dispatched_prompt"] = prompt_clean
+                    elif prompt_clean != entry.get("last_dispatched_prompt"):
+                        entry["last_dispatched_prompt"] = prompt_clean
+                        logger.info(f"Dispatching desktop [PROMPT] to WhatsApp ({group_jid}): {prompt_clean[:50]}...")
+                        await self.whatsapp.send_message(
+                            group_jid,
+                            f"[PROMPT]\n{prompt_clean}"
+                        )
 
             self.last_seen_status[pane_id] = status
             self.last_seen_seq[pane_id] = seq
@@ -429,20 +464,29 @@ class ShepherdCoordinator:
         clean_lines = []
         for line in lines:
             stripped = line.strip()
-            if stripped.startswith("─") or stripped.startswith("● ") or stripped.startswith("⣽ "):
+            if not stripped:
+                clean_lines.append("")
+                continue
+            if stripped.startswith("─") or stripped.startswith("━") or stripped.startswith("="):
+                continue
+            if any(stripped.startswith(prefix) for prefix in ("● ", "○ ", "▸ ", "✔ ", "✖ ", "ℹ ")):
+                continue
+            if stripped and 0x2800 <= ord(stripped[0]) <= 0x28FF:
                 continue
             if (
-                stripped.startswith("esc to cancel")
+                "ctrl+o to expand" in stripped
+                or stripped.startswith("esc to cancel")
                 or stripped.startswith("? for shortcuts")
                 or stripped.startswith("Ask Codex")
-                or stripped.startswith("ctrl+o to expand")
+                or stripped.startswith("Gemini ")
+                or stripped.startswith("Claude ")
             ):
                 continue
             if stripped.startswith("> ") or stripped.startswith("› "):
                 if len(stripped) > 2:
                     clean_lines = []
                     continue
-            if stripped == ">" or stripped == "›":
+            if stripped in (">", "›"):
                 continue
             clean_lines.append(line)
         trimmed = "\n".join(clean_lines).strip()
