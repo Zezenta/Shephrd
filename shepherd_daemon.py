@@ -334,6 +334,7 @@ class ShepherdCoordinator:
         target_pane = entry.get("active_pane_id")
         logger.info(f"Routing WhatsApp message from '{chat_id}' to pane '{target_pane}': {body}")
 
+        entry["last_wa_message"] = body
         last_status = self.last_seen_status.get(target_pane)
         if last_status == "blocked":
             await self.herdr.prompt_agent(target_pane, body)
@@ -369,16 +370,17 @@ class ShepherdCoordinator:
 
             group_jid = entry.get("group_jid")
 
-            # Check for turn completion (done)
-            if status == "done" and prev_status != "done":
-                output = await self.herdr.read_agent(pane_id, lines=40)
+            # Check for turn completion (transitioned from working to idle/done)
+            if status in ("idle", "done") and prev_status == "working":
+                output = await self.herdr.read_agent(pane_id, lines=80)
                 cleaned = self._extract_latest_response(output)
-                if cleaned:
+                if cleaned and cleaned != entry.get("last_sent_response"):
+                    entry["last_sent_response"] = cleaned
                     await self.whatsapp.send_message(group_jid, cleaned)
 
             # Check for blocked / approval state
             elif status == "blocked" and prev_status != "blocked":
-                output = await self.herdr.read_agent(pane_id, lines=25)
+                output = await self.herdr.read_agent(pane_id, lines=30)
                 question = self._extract_question_dialog(output)
                 await self.whatsapp.send_message(
                     group_jid,
@@ -386,10 +388,11 @@ class ShepherdCoordinator:
                 )
 
             # Check for user prompt entered directly in the terminal on desktop
-            elif status == "working" and prev_status != "working":
-                output = await self.herdr.read_agent(pane_id, lines=15)
+            elif status == "working" and prev_status not in ("working", None):
+                output = await self.herdr.read_agent(pane_id, lines=20)
                 prompt = self._extract_desktop_prompt(output)
-                if prompt and prompt != entry.get("last_dispatched_prompt"):
+                last_wa = entry.get("last_wa_message")
+                if prompt and prompt != entry.get("last_dispatched_prompt") and prompt != last_wa:
                     entry["last_dispatched_prompt"] = prompt
                     await self.whatsapp.send_message(
                         group_jid,
@@ -421,9 +424,29 @@ class ShepherdCoordinator:
         return "\n".join(lines[-8:]) if lines else "Agent is waiting for input."
 
     def _extract_latest_response(self, raw_output: str) -> str:
+        """Extracts the agent response summary from completion output."""
         lines = raw_output.splitlines()
-        trimmed = "\n".join(lines[-35:]).strip()
-        return trimmed if trimmed else "Task completed."
+        clean_lines = []
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("─") or stripped.startswith("● ") or stripped.startswith("⣽ "):
+                continue
+            if (
+                stripped.startswith("esc to cancel")
+                or stripped.startswith("? for shortcuts")
+                or stripped.startswith("Ask Codex")
+                or stripped.startswith("ctrl+o to expand")
+            ):
+                continue
+            if stripped.startswith("> ") or stripped.startswith("› "):
+                if len(stripped) > 2:
+                    clean_lines = []
+                    continue
+            if stripped == ">" or stripped == "›":
+                continue
+            clean_lines.append(line)
+        trimmed = "\n".join(clean_lines).strip()
+        return trimmed if trimmed else ""
 
 
 coordinator = ShepherdCoordinator()
