@@ -205,6 +205,10 @@ class WhatsAppClient:
         res = await self._post_json("/send", {"chatId": chat_id, "message": message})
         return res.get("success", False)
 
+    async def send_typing(self, chat_id: str, status: str = "composing") -> bool:
+        res = await self._post_json("/typing", {"chatId": chat_id, "status": status})
+        return res.get("success", False)
+
     async def get_groups(self) -> dict:
         return await self._get_json("/groups")
 
@@ -344,6 +348,9 @@ class ShepherdCoordinator:
         if len(wa_prompts) > 30:
             wa_prompts.pop(0)
 
+        # Immediately set writing presence so user sees feedback right away
+        asyncio.create_task(self.whatsapp.send_typing(chat_id, "composing"))
+
         last_status = self.last_seen_status.get(target_pane)
         if last_status == "blocked":
             await self.herdr.prompt_agent(target_pane, body)
@@ -379,9 +386,13 @@ class ShepherdCoordinator:
 
             group_jid = entry.get("group_jid")
 
-            # Mark when agent enters working state
+            # Mark when agent enters working state and maintain typing presence
             if status == "working":
                 entry["awaiting_turn_completion"] = True
+                now = time.time()
+                if now - entry.get("last_typing_sent", 0) > 4:
+                    entry["last_typing_sent"] = now
+                    asyncio.create_task(self.whatsapp.send_typing(group_jid, "composing"))
 
             # Check for turn completion
             if status in ("idle", "done") and entry.get("awaiting_turn_completion"):
@@ -389,6 +400,8 @@ class ShepherdCoordinator:
                 if not self._is_terminal_still_working(output):
                     cleaned = self._extract_latest_response(output)
                     if cleaned:
+                        entry["last_typing_sent"] = 0
+                        asyncio.create_task(self.whatsapp.send_typing(group_jid, "paused"))
                         if cleaned != entry.get("last_sent_response"):
                             entry["last_sent_response"] = cleaned
                             entry["wa_in_flight"] = False
@@ -401,6 +414,8 @@ class ShepherdCoordinator:
 
             # Check for blocked / approval state
             elif status == "blocked" and prev_status != "blocked":
+                entry["last_typing_sent"] = 0
+                asyncio.create_task(self.whatsapp.send_typing(group_jid, "paused"))
                 output = await self.herdr.read_agent(pane_id, lines=30)
                 question = self._extract_question_dialog(output)
                 logger.info(f"Pane '{pane_id}' blocked; sending approval request to WhatsApp ({group_jid})")
