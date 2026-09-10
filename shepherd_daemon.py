@@ -235,8 +235,55 @@ class ShepherdCoordinator:
         tab_id = agent_dict.get("tab_id") or "t1"
         return f"{agent_kind}:{cwd}:{tab_id}"
 
+    def find_existing_agent_entry(self, agent_dict: dict, ws_dict: dict, fp: str) -> tuple[str | None, dict | None]:
+        """Finds an existing registry entry across multiple identifiers to prevent duplicate groups."""
+        # 1. Direct fingerprint match
+        entry = self.registry.get_by_fingerprint(fp)
+        if entry:
+            return fp, entry
+
+        agent_kind = agent_dict.get("agent") or "unknown"
+        agent_session = agent_dict.get("agent_session") or {}
+        sess_val = agent_session.get("value")
+        cwd = agent_dict.get("cwd", "")
+        ws_id = agent_dict.get("workspace_id")
+        ws_label = ws_dict.get("label") or os.path.basename(cwd) or "workspace"
+        expected_title = f"📁 {ws_label} ({agent_kind.capitalize()})"
+
+        agents = self.registry.data.get("agents", {})
+
+        # 2. Match by session ID if present
+        if sess_val:
+            for existing_fp, existing in agents.items():
+                if existing.get("session_id") == sess_val:
+                    return existing_fp, existing
+
+        # 3. Match by exact group name
+        for existing_fp, existing in agents.items():
+            if existing.get("group_name") == expected_title:
+                return existing_fp, existing
+
+        # 4. Match by exact cwd + agent_kind
+        if cwd:
+            for existing_fp, existing in agents.items():
+                if existing.get("cwd") == cwd and existing.get("agent_kind") == agent_kind:
+                    return existing_fp, existing
+
+        # 5. Match by workspace label + agent_kind
+        for existing_fp, existing in agents.items():
+            if existing.get("workspace") == ws_label and existing.get("agent_kind") == agent_kind:
+                return existing_fp, existing
+
+        # 6. Match by workspace_id + agent_kind
+        if ws_id:
+            for existing_fp, existing in agents.items():
+                if existing.get("workspace_id") == ws_id and existing.get("agent_kind") == agent_kind:
+                    return existing_fp, existing
+
+        return None, None
+
     async def sync_agents(self):
-        """Discovers running Herdr agents, registers them, and provisions WhatsApp groups."""
+        """Discovers running Herdr agents, registers them, and provisions WhatsApp groups without duplication."""
         agents = await self.herdr.list_agents()
         snapshot = await self.herdr.get_snapshot()
         workspaces = {w["workspace_id"]: w for w in snapshot.get("workspaces", [])}
@@ -251,11 +298,19 @@ class ShepherdCoordinator:
             ws = workspaces.get(ws_id, {})
             ws_label = ws.get("label") or os.path.basename(cwd) or "workspace"
             agent_kind = agent.get("agent") or "agent"
+            sess_val = (agent.get("agent_session") or {}).get("value")
 
             fp = self.compute_fingerprint(agent, ws)
-            existing = self.registry.get_by_fingerprint(fp)
+            existing_fp, existing = self.find_existing_agent_entry(agent, ws, fp)
 
             if existing:
+                # Update fingerprint alias if session was discovered
+                if existing_fp != fp:
+                    self.registry.register_agent(fp, existing)
+
+                if sess_val and not existing.get("session_id"):
+                    existing["session_id"] = sess_val
+
                 if existing.get("active_pane_id") != pane_id or existing.get("status") == "offline":
                     old_status = existing.get("status")
                     existing["active_pane_id"] = pane_id
@@ -273,17 +328,30 @@ class ShepherdCoordinator:
                         )
             else:
                 group_title = f"📁 {ws_label} ({agent_kind.capitalize()})"
-                logger.info(f"Provisioning new WhatsApp group '{group_title}' for fingerprint: {fp}")
 
-                res = await self.whatsapp.create_community_group(
-                    subject=group_title,
-                    participants=[USER_PHONE],
-                    community_jid=COMMUNITY_JID,
-                )
+                # Safety check: see if a WhatsApp group with this exact title already exists on WhatsApp
+                existing_wa_jid = None
+                groups_res = await self.whatsapp.get_groups()
+                if groups_res.get("success"):
+                    for g_jid, g_info in groups_res.get("groups", {}).items():
+                        if g_info.get("subject") == group_title:
+                            existing_wa_jid = g_jid
+                            logger.info(f"Reusing existing WhatsApp group '{group_title}' ({g_jid}) instead of creating duplicate.")
+                            break
 
-                group = res.get("group")
-                if group and group.get("id"):
-                    group_jid = group["id"]
+                if existing_wa_jid:
+                    group_jid = existing_wa_jid
+                else:
+                    logger.info(f"Provisioning new WhatsApp group '{group_title}' for fingerprint: {fp}")
+                    res = await self.whatsapp.create_community_group(
+                        subject=group_title,
+                        participants=[USER_PHONE],
+                        community_jid=COMMUNITY_JID,
+                    )
+                    group = res.get("group")
+                    group_jid = group.get("id") if group else None
+
+                if group_jid:
                     entry = {
                         "group_jid": group_jid,
                         "group_name": group_title,
@@ -293,7 +361,7 @@ class ShepherdCoordinator:
                         "tab_id": agent.get("tab_id"),
                         "active_pane_id": pane_id,
                         "agent_kind": agent_kind,
-                        "session_id": (agent.get("agent_session") or {}).get("value"),
+                        "session_id": sess_val,
                         "fingerprint": fp,
                         "status": "online",
                         "created_at": time.time(),
@@ -309,7 +377,7 @@ class ShepherdCoordinator:
                         f"Messages sent here route directly to this agent. When you type on your computer, desktop prompts will appear with `[PROMPT]`."
                     )
                 else:
-                    logger.error(f"Failed to create community group for {group_title}: {res}")
+                    logger.error(f"Failed to create community group for {group_title}")
 
     async def handle_whatsapp_message(self, data: dict) -> bool:
         """Handles incoming messages sent from WhatsApp into one of the agent groups."""
