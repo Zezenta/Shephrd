@@ -379,15 +379,25 @@ class ShepherdCoordinator:
 
             group_jid = entry.get("group_jid")
 
-            # Check for turn completion (transitioned from working to idle/done)
-            if status in ("idle", "done") and prev_status == "working":
+            # Mark when agent enters working state
+            if status == "working":
+                entry["awaiting_turn_completion"] = True
+
+            # Check for turn completion
+            if status in ("idle", "done") and entry.get("awaiting_turn_completion"):
                 output = await self.herdr.read_agent(pane_id, lines=80)
-                cleaned = self._extract_latest_response(output)
-                if cleaned and cleaned != entry.get("last_sent_response"):
-                    entry["last_sent_response"] = cleaned
-                    entry["wa_in_flight"] = False
-                    logger.info(f"Sending completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
-                    await self.whatsapp.send_message(group_jid, cleaned)
+                if not self._is_terminal_still_working(output):
+                    cleaned = self._extract_latest_response(output)
+                    if cleaned:
+                        if cleaned != entry.get("last_sent_response"):
+                            entry["last_sent_response"] = cleaned
+                            entry["wa_in_flight"] = False
+                            entry["awaiting_turn_completion"] = False
+                            logger.info(f"Sending completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
+                            await self.whatsapp.send_message(group_jid, cleaned)
+                        else:
+                            entry["awaiting_turn_completion"] = False
+                            entry["wa_in_flight"] = False
 
             # Check for blocked / approval state
             elif status == "blocked" and prev_status != "blocked":
@@ -444,6 +454,21 @@ class ShepherdCoordinator:
                 self.registry.save()
                 logger.info(f"Agent '{entry.get('group_name')}' went offline.")
 
+    def _is_terminal_still_working(self, raw_output: str) -> bool:
+        """Returns True if the terminal output shows active tools, thinking, or spinners."""
+        lines = [l.strip() for l in raw_output.splitlines() if l.strip()]
+        if not lines:
+            return False
+        bottom = lines[-8:]
+        for line in bottom:
+            if line.startswith("○ "):
+                return True
+            if any(0x2800 <= ord(c) <= 0x28FF for c in line[:3]):
+                return True
+            if "Working..." in line or "working..." in line:
+                return True
+        return False
+
     def _extract_desktop_prompt(self, raw_output: str) -> str | None:
         """Extracts the user prompt line from recent terminal unwrapped output."""
         lines = [l.strip() for l in raw_output.splitlines() if l.strip()]
@@ -459,22 +484,80 @@ class ShepherdCoordinator:
         return "\n".join(lines[-8:]) if lines else "Agent is waiting for input."
 
     def _extract_latest_response(self, raw_output: str) -> str:
-        """Extracts the agent response summary from completion output."""
+        """Extracts the agent response summary from completion output, skipping all intermediate steps/thoughts."""
         lines = raw_output.splitlines()
         clean_lines = []
+        in_prompt = False
+        skip_thought_summary = False
+
         for line in lines:
             stripped = line.strip()
             if not stripped:
+                if in_prompt:
+                    in_prompt = False
                 clean_lines.append("")
                 continue
+
+            # Check prompt marker: start of new turn
+            if stripped.startswith("> ") or stripped.startswith("› "):
+                if len(stripped) > 2:
+                    clean_lines = []
+                    in_prompt = True
+                    skip_thought_summary = False
+                    continue
+
+            if stripped in (">", "›"):
+                in_prompt = False
+                continue
+
+            # Skip multi-line user prompt continuation
+            if in_prompt:
+                if (
+                    stripped.startswith("▸")
+                    or stripped.startswith("● ")
+                    or stripped.startswith("○ ")
+                    or stripped.startswith("─")
+                ):
+                    in_prompt = False
+                else:
+                    continue
+
+            # Skip thought headers and their immediate summary line
+            if stripped.startswith("▸") or stripped.startswith("Thought for"):
+                skip_thought_summary = True
+                continue
+
+            if skip_thought_summary:
+                skip_thought_summary = False
+                # If this is the thought step description (e.g. "Interpreting User's Request", "Examining ...")
+                if not (
+                    stripped.startswith("● ")
+                    or stripped.startswith("○ ")
+                    or stripped.startswith("─")
+                    or stripped.startswith("###")
+                    or stripped.startswith("•")
+                    or stripped.startswith("1.")
+                ):
+                    continue
+
+            # Skip separator lines
             if stripped.startswith("─") or stripped.startswith("━") or stripped.startswith("="):
                 continue
-            if any(stripped.startswith(prefix) for prefix in ("● ", "○ ", "▸ ", "✔ ", "✖ ", "ℹ ")):
+
+            # Skip tool execution lines and expanded tool markers
+            if any(stripped.startswith(p) for p in ("● ", "○ ", "✔ ", "✖ ", "ℹ ")):
                 continue
-            if stripped and 0x2800 <= ord(stripped[0]) <= 0x28FF:
+            if "(ctrl+o to expand)" in stripped:
                 continue
+
+            # Skip braille spinners
+            if any(0x2800 <= ord(c) <= 0x28FF for c in stripped[:3]):
+                continue
+
+            # Skip CLI tips, shortcuts, footers
             if (
-                "ctrl+o to expand" in stripped
+                stripped.startswith("└")
+                or stripped.startswith("Tip:")
                 or stripped.startswith("esc to cancel")
                 or stripped.startswith("? for shortcuts")
                 or stripped.startswith("Ask Codex")
@@ -482,13 +565,9 @@ class ShepherdCoordinator:
                 or stripped.startswith("Claude ")
             ):
                 continue
-            if stripped.startswith("> ") or stripped.startswith("› "):
-                if len(stripped) > 2:
-                    clean_lines = []
-                    continue
-            if stripped in (">", "›"):
-                continue
+
             clean_lines.append(line)
+
         trimmed = "\n".join(clean_lines).strip()
         return trimmed if trimmed else ""
 
