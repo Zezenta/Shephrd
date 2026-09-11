@@ -300,6 +300,8 @@ class ShepherdCoordinator:
             agent_kind = agent.get("agent") or "agent"
             sess_val = (agent.get("agent_session") or {}).get("value")
 
+            fp = self.compute_fingerprint(agent, ws)
+
             # Ignore root home directory sessions (~ / /home/user) or blacklisted fingerprints
             ignored_fps = self.registry.data.get("ignored_fingerprints", [])
             if cwd == "/home/user" or ws_label == "~":
@@ -311,7 +313,6 @@ class ShepherdCoordinator:
             ):
                 continue
 
-            fp = self.compute_fingerprint(agent, ws)
             existing_fp, existing = self.find_existing_agent_entry(agent, ws, fp)
 
             if existing:
