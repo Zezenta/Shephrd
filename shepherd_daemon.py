@@ -14,6 +14,7 @@ Community container (120363000000000008@g.us).
 
 import asyncio
 import glob
+import hashlib
 import json
 import logging
 import os
@@ -42,6 +43,12 @@ HERDR_SOCK_PATH = os.path.expanduser("~/.config/herdr/herdr.sock")
 REGISTRY_FILE = os.path.expanduser("~/Desktop/Coding/herdr-whatsapp/shepherd_registry.json")
 WEBHOOK_PORT = int(os.environ.get("SHEPHERD_WEBHOOK_PORT", 3150))
 WEBHOOK_URL = f"http://127.0.0.1:{WEBHOOK_PORT}/webhook"
+
+
+def norm_hash(text: str) -> str:
+    """Computes a normalized SHA-256 hash substring for message deduplication."""
+    norm = " ".join((text or "").strip().split())
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
 
 
 class ShepherdRegistry:
@@ -317,6 +324,7 @@ class ShepherdCoordinator:
 
                     source = data.get("source")
                     msg_type = data.get("type")
+                    step_idx = data.get("step_index", idx)
 
                     if source == "USER_EXPLICIT" and msg_type == "USER_INPUT":
                         content = data.get("content", "")
@@ -328,7 +336,12 @@ class ShepherdCoordinator:
                             if not text:
                                 text = content.strip()
                         if text:
-                            messages.append({"role": "user", "text": text})
+                            messages.append({
+                                "id": f"agy:{session_id}:step_{step_idx}",
+                                "role": "user",
+                                "text": text,
+                                "hash": norm_hash(text),
+                            })
 
                     elif source == "MODEL" and msg_type == "PLANNER_RESPONSE":
                         if "content" in data.get("truncated_fields", []):
@@ -339,7 +352,12 @@ class ShepherdCoordinator:
                         if content and isinstance(content, str):
                             text = content.strip()
                             if text:
-                                messages.append({"role": "agent", "text": text})
+                                messages.append({
+                                    "id": f"agy:{session_id}:step_{step_idx}",
+                                    "role": "agent",
+                                    "text": text,
+                                    "hash": norm_hash(text),
+                                })
         except Exception as e:
             logger.error(f"Failed to read agy transcript {session_id}: {e}")
 
@@ -356,7 +374,7 @@ class ShepherdCoordinator:
         messages = []
         try:
             with open(session_file, "r", encoding="utf-8") as f:
-                for line in f:
+                for idx, line in enumerate(f):
                     try:
                         item = json.loads(line)
                     except Exception:
@@ -367,6 +385,7 @@ class ShepherdCoordinator:
                         continue
 
                     role = payload.get("role")
+                    msg_id = payload.get("id", f"ord_{item.get('ordinal', idx)}")
                     content_list = payload.get("content", [])
 
                     if role == "user":
@@ -375,15 +394,27 @@ class ShepherdCoordinator:
                             if text.startswith("# AGENTS.md instructions") or text.startswith("<environment_context>"):
                                 continue
                             if text.strip():
-                                messages.append({"role": "user", "text": text.strip()})
+                                messages.append({
+                                    "id": f"codex:{session_id}:{msg_id}",
+                                    "role": "user",
+                                    "text": text.strip(),
+                                    "hash": norm_hash(text),
+                                })
                     elif role == "assistant":
                         for c in content_list:
                             text = c.get("text", "")
                             if text.strip():
                                 if messages and messages[-1]["role"] == "agent":
+                                    messages[-1]["id"] = f"codex:{session_id}:{msg_id}"
                                     messages[-1]["text"] = text.strip()
+                                    messages[-1]["hash"] = norm_hash(text)
                                 else:
-                                    messages.append({"role": "agent", "text": text.strip()})
+                                    messages.append({
+                                        "id": f"codex:{session_id}:{msg_id}",
+                                        "role": "agent",
+                                        "text": text.strip(),
+                                        "hash": norm_hash(text),
+                                    })
         except Exception as e:
             logger.error(f"Failed to read codex session {session_id}: {e}")
 
@@ -405,41 +436,97 @@ class ShepherdCoordinator:
                 output = await self.herdr.read_agent(pane_id, lines=120)
                 cleaned = self._extract_latest_response(output)
                 if cleaned:
-                    return [{"role": "agent", "text": cleaned}]
+                    return [{
+                        "id": f"pane:{pane_id}:{norm_hash(cleaned)}",
+                        "role": "agent",
+                        "text": cleaned,
+                        "hash": norm_hash(cleaned),
+                    }]
             except Exception:
                 pass
         return []
 
-    async def send_history_context(self, group_jid: str, messages: list[dict]):
-        """Formats and sends recent conversation context to the agent WhatsApp group."""
-        if not messages:
-            return
+    async def sync_missing_history(self, entry: dict, limit: int = 10) -> int:
+        """Fetches recent history and sends only missing messages individually to WhatsApp."""
+        agent_kind = entry.get("agent_kind")
+        session_id = entry.get("session_id")
+        pane_id = entry.get("active_pane_id")
+        group_jid = entry.get("group_jid")
 
-        header = f"📜 *[Contexto Inicial - Últimos {len(messages)} mensajes]*\n" + "─" * 28 + "\n\n"
-        max_len = 3500
-        blocks = []
-        current_block = header
+        if not group_jid:
+            return 0
 
-        for idx, msg in enumerate(messages):
-            role_icon = "👤 *User:*" if msg["role"] == "user" else "🤖 *Agent:*"
-            text = msg["text"].strip()
-            if len(text) > 1200:
-                text = text[:1200] + "\n... _(texto truncado)_"
+        history = await self.fetch_recent_history(agent_kind, session_id, pane_id, limit=limit)
+        if not history:
+            return 0
 
-            item_str = f"{role_icon}\n{text}\n\n" + ("─" * 20 + "\n\n" if idx < len(messages) - 1 else "")
+        synced_ids = set(entry.get("synced_msg_ids", []))
 
-            if len(current_block) + len(item_str) > max_len:
-                blocks.append(current_block.strip())
-                current_block = item_str
+        # Backfill initial synced_ids from existing fields if empty
+        if not synced_ids:
+            if entry.get("last_sent_response"):
+                synced_ids.add(norm_hash(entry["last_sent_response"]))
+                synced_ids.add(f"agent:{norm_hash(entry['last_sent_response'])}")
+            if entry.get("last_dispatched_prompt"):
+                synced_ids.add(norm_hash(entry["last_dispatched_prompt"]))
+                synced_ids.add(f"user:{norm_hash(entry['last_dispatched_prompt'])}")
+            for wp in entry.get("wa_prompts", []):
+                synced_ids.add(norm_hash(wp))
+                synced_ids.add(f"user:{norm_hash(wp)}")
+
+        missing_messages = []
+        for msg in history:
+            m_id = msg.get("id")
+            m_hash = msg.get("hash")
+            role = msg.get("role")
+            if (
+                (m_id and m_id in synced_ids)
+                or (m_hash and m_hash in synced_ids)
+                or (m_hash and f"{role}:{m_hash}" in synced_ids)
+            ):
+                continue
+            missing_messages.append(msg)
+
+        if not missing_messages:
+            return 0
+
+        logger.info(f"Sending {len(missing_messages)} missing messages individually to WhatsApp ({group_jid})...")
+
+        for msg in missing_messages:
+            role = msg.get("role")
+            text = msg.get("text", "").strip()
+            if not text:
+                continue
+
+            if role == "user":
+                formatted = f"[PROMPT]\n{text}"
             else:
-                current_block += item_str
+                formatted = text
 
-        if current_block.strip():
-            blocks.append(current_block.strip())
+            max_chunk = 3800
+            if len(formatted) > max_chunk:
+                chunks = [formatted[i:i + max_chunk] for i in range(0, len(formatted), max_chunk)]
+            else:
+                chunks = [formatted]
 
-        for block in blocks:
-            await self.whatsapp.send_message(group_jid, block)
-            await asyncio.sleep(0.5)
+            for chunk in chunks:
+                await self.whatsapp.send_message(group_jid, chunk)
+                await asyncio.sleep(0.35)
+
+            if msg.get("id"):
+                synced_ids.add(msg["id"])
+            if msg.get("hash"):
+                synced_ids.add(msg["hash"])
+                synced_ids.add(f"{role}:{msg['hash']}")
+
+        # Keep synced_msg_ids bounded to last 200 entries
+        synced_list = list(synced_ids)
+        if len(synced_list) > 200:
+            synced_list = synced_list[-200:]
+
+        entry["synced_msg_ids"] = synced_list
+        self.registry.save()
+        return len(missing_messages)
 
     async def sync_agents(self):
         """Discovers running Herdr agents, registers them, and provisions WhatsApp groups without duplication."""
@@ -482,7 +569,7 @@ class ShepherdCoordinator:
                 session_changed = False
                 if sess_val and existing.get("session_id") != sess_val:
                     existing["session_id"] = sess_val
-                    existing["history_synced"] = False
+                    existing["synced_msg_ids"] = []
                     session_changed = True
 
                 if existing.get("active_pane_id") != pane_id or existing.get("status") == "offline":
@@ -501,14 +588,8 @@ class ShepherdCoordinator:
                             f"🟢 *[Shepherd]* Agent reconnected in workspace *{ws_label}* (pane `{pane_id}`). Direct link active."
                         )
 
-                # Sync initial history if this session hasn't synced history yet
-                if sess_val and not existing.get("history_synced"):
-                    existing["history_synced"] = True
-                    self.registry.save()
-                    history = await self.fetch_recent_history(agent_kind, sess_val, pane_id, limit=10)
-                    if history:
-                        logger.info(f"Syncing initial history ({len(history)} msgs) to {existing['group_jid']}")
-                        await self.send_history_context(existing["group_jid"], history)
+                # Sync any missing messages from history
+                await self.sync_missing_history(existing, limit=10)
             else:
                 group_title = f"📁 {ws_label} ({agent_kind.capitalize()})"
 
@@ -549,7 +630,7 @@ class ShepherdCoordinator:
                         "status": "online",
                         "created_at": time.time(),
                         "last_active_at": time.time(),
-                        "history_synced": True,
+                        "synced_msg_ids": [],
                     }
                     self.registry.register_agent(fp, entry)
 
@@ -561,10 +642,7 @@ class ShepherdCoordinator:
                         f"Messages sent here route directly to this agent. When you type on your computer, desktop prompts will appear with `[PROMPT]`."
                     )
 
-                    history = await self.fetch_recent_history(agent_kind, sess_val, pane_id, limit=10)
-                    if history:
-                        logger.info(f"Syncing initial history ({len(history)} msgs) to new group {group_jid}")
-                        await self.send_history_context(group_jid, history)
+                    await self.sync_missing_history(entry, limit=10)
                 else:
                     logger.error(f"Failed to create community group for {group_title}")
 
@@ -604,6 +682,12 @@ class ShepherdCoordinator:
         wa_prompts.append(clean_body)
         if len(wa_prompts) > 30:
             wa_prompts.pop(0)
+
+        synced_ids = set(entry.get("synced_msg_ids", []))
+        synced_ids.add(norm_hash(clean_body))
+        synced_ids.add(f"user:{norm_hash(clean_body)}")
+        entry["synced_msg_ids"] = list(synced_ids)[-200:]
+        self.registry.save()
 
         # Immediately set writing presence so user sees feedback right away
         asyncio.create_task(self.whatsapp.send_typing(chat_id, "composing"))
@@ -663,6 +747,11 @@ class ShepherdCoordinator:
                             entry["last_sent_response"] = cleaned
                             entry["wa_in_flight"] = False
                             entry["awaiting_turn_completion"] = False
+                            synced_ids = set(entry.get("synced_msg_ids", []))
+                            synced_ids.add(norm_hash(cleaned))
+                            synced_ids.add(f"agent:{norm_hash(cleaned)}")
+                            entry["synced_msg_ids"] = list(synced_ids)[-200:]
+                            self.registry.save()
                             logger.info(f"Sending completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
                             await self.whatsapp.send_message(group_jid, cleaned)
                         else:
@@ -710,6 +799,11 @@ class ShepherdCoordinator:
                         entry["last_dispatched_prompt"] = prompt_clean
                     elif prompt_clean != entry.get("last_dispatched_prompt"):
                         entry["last_dispatched_prompt"] = prompt_clean
+                        synced_ids = set(entry.get("synced_msg_ids", []))
+                        synced_ids.add(norm_hash(prompt_clean))
+                        synced_ids.add(f"user:{norm_hash(prompt_clean)}")
+                        entry["synced_msg_ids"] = list(synced_ids)[-200:]
+                        self.registry.save()
                         logger.info(f"Dispatching desktop [PROMPT] to WhatsApp ({group_jid}): {prompt_clean[:50]}...")
                         await self.whatsapp.send_message(
                             group_jid,
