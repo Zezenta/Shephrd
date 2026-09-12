@@ -209,9 +209,14 @@ class WhatsAppClient:
             "communityJid": community_jid,
         })
 
-    async def send_message(self, chat_id: str, message: str) -> bool:
-        res = await self._post_json("/send", {"chatId": chat_id, "message": message})
-        return res.get("success", False)
+    async def send_message(self, chat_id: str, message: str, retries: int = 2) -> bool:
+        for attempt in range(retries + 1):
+            res = await self._post_json("/send", {"chatId": chat_id, "message": message})
+            if res.get("success"):
+                return True
+            if attempt < retries:
+                await asyncio.sleep(1.5 * (attempt + 1))
+        return False
 
     async def send_typing(self, chat_id: str, status: str = "composing") -> bool:
         res = await self._post_json("/typing", {"chatId": chat_id, "status": status})
@@ -509,15 +514,19 @@ class ShepherdCoordinator:
             else:
                 chunks = [formatted]
 
+            sent_ok = True
             for chunk in chunks:
-                await self.whatsapp.send_message(group_jid, chunk)
-                await asyncio.sleep(0.35)
+                ok = await self.whatsapp.send_message(group_jid, chunk)
+                if not ok:
+                    sent_ok = False
+                await asyncio.sleep(0.6)
 
-            if msg.get("id"):
-                synced_ids.add(msg["id"])
-            if msg.get("hash"):
-                synced_ids.add(msg["hash"])
-                synced_ids.add(f"{role}:{msg['hash']}")
+            if sent_ok:
+                if msg.get("id"):
+                    synced_ids.add(msg["id"])
+                if msg.get("hash"):
+                    synced_ids.add(msg["hash"])
+                    synced_ids.add(f"{role}:{msg['hash']}")
 
         # Keep synced_msg_ids bounded to last 200 entries
         synced_list = list(synced_ids)
