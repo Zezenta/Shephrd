@@ -746,26 +746,34 @@ class ShepherdCoordinator:
 
             # Check for turn completion
             if status in ("idle", "done") and entry.get("awaiting_turn_completion"):
-                output = await self.herdr.read_agent(pane_id, lines=80)
-                if not self._is_terminal_still_working(output):
-                    cleaned = self._extract_latest_response(output)
-                    if cleaned:
-                        entry["last_typing_sent"] = 0
-                        asyncio.create_task(self.whatsapp.send_typing(group_jid, "paused"))
-                        if cleaned != entry.get("last_sent_response"):
-                            entry["last_sent_response"] = cleaned
-                            entry["wa_in_flight"] = False
-                            entry["awaiting_turn_completion"] = False
-                            synced_ids = set(entry.get("synced_msg_ids", []))
-                            synced_ids.add(norm_hash(cleaned))
-                            synced_ids.add(f"agent:{norm_hash(cleaned)}")
-                            entry["synced_msg_ids"] = list(synced_ids)[-200:]
-                            self.registry.save()
-                            logger.info(f"Sending completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
-                            await self.whatsapp.send_message(group_jid, cleaned)
-                        else:
-                            entry["awaiting_turn_completion"] = False
-                            entry["wa_in_flight"] = False
+                entry["last_typing_sent"] = 0
+                asyncio.create_task(self.whatsapp.send_typing(group_jid, "paused"))
+
+                # 1. Primary: sync clean response directly from session transcript/rollout
+                sent_count = await self.sync_missing_history(entry, limit=5)
+                if sent_count > 0:
+                    entry["wa_in_flight"] = False
+                    entry["awaiting_turn_completion"] = False
+                else:
+                    # 2. Fallback to terminal buffer if transcript not available or still writing
+                    output = await self.herdr.read_agent(pane_id, lines=80)
+                    if not self._is_terminal_still_working(output):
+                        cleaned = self._extract_latest_response(output)
+                        if cleaned:
+                            if cleaned != entry.get("last_sent_response"):
+                                entry["last_sent_response"] = cleaned
+                                entry["wa_in_flight"] = False
+                                entry["awaiting_turn_completion"] = False
+                                synced_ids = set(entry.get("synced_msg_ids", []))
+                                synced_ids.add(norm_hash(cleaned))
+                                synced_ids.add(f"agent:{norm_hash(cleaned)}")
+                                entry["synced_msg_ids"] = list(synced_ids)[-200:]
+                                self.registry.save()
+                                logger.info(f"Sending completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
+                                await self.whatsapp.send_message(group_jid, cleaned)
+                            else:
+                                entry["awaiting_turn_completion"] = False
+                                entry["wa_in_flight"] = False
 
             # Check for blocked / approval state
             elif status == "blocked" and prev_status != "blocked":
@@ -863,7 +871,7 @@ class ShepherdCoordinator:
         lines = raw_output.splitlines()
         clean_lines = []
         in_prompt = False
-        skip_thought_summary = False
+        in_thought = False
 
         for line in lines:
             stripped = line.strip()
@@ -878,7 +886,7 @@ class ShepherdCoordinator:
                 if len(stripped) > 2:
                     clean_lines = []
                     in_prompt = True
-                    skip_thought_summary = False
+                    in_thought = False
                     continue
 
             if stripped in (">", "›"):
@@ -897,22 +905,41 @@ class ShepherdCoordinator:
                 else:
                     continue
 
-            # Skip thought headers and their immediate summary line
-            if stripped.startswith("▸") or stripped.startswith("Thought for"):
-                skip_thought_summary = True
+            # Thought headers
+            if (
+                stripped.startswith("▸")
+                or stripped.startswith("Thought for")
+                or stripped.startswith("Thinking Process:")
+            ):
+                in_thought = True
                 continue
 
-            if skip_thought_summary:
-                skip_thought_summary = False
-                # If this is the thought step description (e.g. "Interpreting User's Request", "Examining ...")
-                if not (
+            # Skip thought accordions / folded preview artifacts like "plan ...", "...)", "potential fai...", "re...)"
+            if (
+                re.match(r"^[a-zA-Z0-9_\-\s]+\.\.\.\)?$", stripped)
+                or re.match(r"^\.{2,}\)?$", stripped)
+                or re.match(r"^[a-zA-Z0-9_\-\s]+\.\.\.\s*\)$", stripped)
+                or stripped.endswith("...)")
+                or stripped in ("...)", "... )", "...")
+            ):
+                continue
+
+            # If inside thought block, skip unformatted descriptions
+            if in_thought:
+                if (
                     stripped.startswith("● ")
                     or stripped.startswith("○ ")
                     or stripped.startswith("─")
+                    or stripped.startswith("━")
                     or stripped.startswith("###")
+                    or stripped.startswith("##")
+                    or stripped.startswith("# ")
                     or stripped.startswith("•")
                     or stripped.startswith("1.")
+                    or stripped.startswith("**")
                 ):
+                    in_thought = False
+                else:
                     continue
 
             # Skip separator lines
@@ -922,10 +949,10 @@ class ShepherdCoordinator:
             # Skip tool execution lines and expanded tool markers
             if any(stripped.startswith(p) for p in ("● ", "○ ", "✔ ", "✖ ", "ℹ ")):
                 continue
-            if "(ctrl+o to expand)" in stripped:
+            if "(ctrl+o to expand)" in stripped or "(ctrl+o" in stripped:
                 continue
 
-            # Skip braille spinners
+            # Skip braille spinners and loader characters
             if any(0x2800 <= ord(c) <= 0x28FF for c in stripped[:3]):
                 continue
 
@@ -938,6 +965,7 @@ class ShepherdCoordinator:
                 or stripped.startswith("Ask Codex")
                 or stripped.startswith("Gemini ")
                 or stripped.startswith("Claude ")
+                or ("tokens" in stripped and "Thought for" in stripped)
             ):
                 continue
 
