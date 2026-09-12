@@ -13,6 +13,7 @@ Community container (120363000000000008@g.us).
 """
 
 import asyncio
+import glob
 import json
 import logging
 import os
@@ -282,6 +283,164 @@ class ShepherdCoordinator:
 
         return None, None
 
+    def get_agy_history(self, session_id: str, limit: int = 10) -> list[dict]:
+        """Retrieves recent conversation history from an Antigravity CLI transcript."""
+        transcript_path = os.path.expanduser(
+            f"~/.gemini/antigravity-cli/brain/{session_id}/.system_generated/logs/transcript.jsonl"
+        )
+        full_path = os.path.expanduser(
+            f"~/.gemini/antigravity-cli/brain/{session_id}/.system_generated/logs/transcript_full.jsonl"
+        )
+        if not os.path.exists(transcript_path):
+            return []
+
+        full_lines = {}
+        if os.path.exists(full_path):
+            try:
+                with open(full_path, "r", encoding="utf-8") as f:
+                    for idx, line in enumerate(f):
+                        try:
+                            full_lines[idx] = json.loads(line)
+                        except Exception:
+                            pass
+            except Exception as e:
+                logger.warning(f"Error reading transcript_full {session_id}: {e}")
+
+        messages = []
+        try:
+            with open(transcript_path, "r", encoding="utf-8") as f:
+                for idx, line in enumerate(f):
+                    try:
+                        data = json.loads(line)
+                    except Exception:
+                        continue
+
+                    source = data.get("source")
+                    msg_type = data.get("type")
+
+                    if source == "USER_EXPLICIT" and msg_type == "USER_INPUT":
+                        content = data.get("content", "")
+                        m = re.search(r"<USER_REQUEST>(.*?)</USER_REQUEST>", content, re.DOTALL)
+                        if m:
+                            text = m.group(1).strip()
+                        else:
+                            text = re.sub(r"<[^>]+>.*?</[^>]+>", "", content, flags=re.DOTALL).strip()
+                            if not text:
+                                text = content.strip()
+                        if text:
+                            messages.append({"role": "user", "text": text})
+
+                    elif source == "MODEL" and msg_type == "PLANNER_RESPONSE":
+                        if "content" in data.get("truncated_fields", []):
+                            full_data = full_lines.get(idx, {})
+                            content = full_data.get("content", "")
+                        else:
+                            content = data.get("content", "")
+                        if content and isinstance(content, str):
+                            text = content.strip()
+                            if text:
+                                messages.append({"role": "agent", "text": text})
+        except Exception as e:
+            logger.error(f"Failed to read agy transcript {session_id}: {e}")
+
+        return messages[-limit:]
+
+    def get_codex_history(self, session_id: str, limit: int = 10) -> list[dict]:
+        """Retrieves recent conversation history from a Codex session rollout."""
+        pattern = os.path.expanduser(f"~/.codex/sessions/**/rollout-*{session_id}*.jsonl")
+        matches = glob.glob(pattern, recursive=True)
+        if not matches:
+            return []
+        session_file = matches[0]
+
+        messages = []
+        try:
+            with open(session_file, "r", encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        item = json.loads(line)
+                    except Exception:
+                        continue
+
+                    payload = item.get("payload", {})
+                    if payload.get("type") != "message":
+                        continue
+
+                    role = payload.get("role")
+                    content_list = payload.get("content", [])
+
+                    if role == "user":
+                        for c in content_list:
+                            text = c.get("text", "")
+                            if text.startswith("# AGENTS.md instructions") or text.startswith("<environment_context>"):
+                                continue
+                            if text.strip():
+                                messages.append({"role": "user", "text": text.strip()})
+                    elif role == "assistant":
+                        for c in content_list:
+                            text = c.get("text", "")
+                            if text.strip():
+                                if messages and messages[-1]["role"] == "agent":
+                                    messages[-1]["text"] = text.strip()
+                                else:
+                                    messages.append({"role": "agent", "text": text.strip()})
+        except Exception as e:
+            logger.error(f"Failed to read codex session {session_id}: {e}")
+
+        return messages[-limit:]
+
+    async def fetch_recent_history(self, agent_kind: str, session_id: str | None, pane_id: str | None, limit: int = 10) -> list[dict]:
+        """Fetches up to `limit` recent messages between user and agent."""
+        if agent_kind == "agy" and session_id:
+            h = self.get_agy_history(session_id, limit=limit)
+            if h:
+                return h
+        elif agent_kind == "codex" and session_id:
+            h = self.get_codex_history(session_id, limit=limit)
+            if h:
+                return h
+
+        if pane_id:
+            try:
+                output = await self.herdr.read_agent(pane_id, lines=120)
+                cleaned = self._extract_latest_response(output)
+                if cleaned:
+                    return [{"role": "agent", "text": cleaned}]
+            except Exception:
+                pass
+        return []
+
+    async def send_history_context(self, group_jid: str, messages: list[dict]):
+        """Formats and sends recent conversation context to the agent WhatsApp group."""
+        if not messages:
+            return
+
+        header = f"📜 *[Contexto Inicial - Últimos {len(messages)} mensajes]*\n" + "─" * 28 + "\n\n"
+        max_len = 3500
+        blocks = []
+        current_block = header
+
+        for idx, msg in enumerate(messages):
+            role_icon = "👤 *User:*" if msg["role"] == "user" else "🤖 *Agent:*"
+            text = msg["text"].strip()
+            if len(text) > 1200:
+                text = text[:1200] + "\n... _(texto truncado)_"
+
+            item_str = f"{role_icon}\n{text}\n\n" + ("─" * 20 + "\n\n" if idx < len(messages) - 1 else "")
+
+            if len(current_block) + len(item_str) > max_len:
+                blocks.append(current_block.strip())
+                current_block = item_str
+            else:
+                current_block += item_str
+
+        if current_block.strip():
+            blocks.append(current_block.strip())
+
+        for block in blocks:
+            await self.whatsapp.send_message(group_jid, block)
+            await asyncio.sleep(0.5)
+
     async def sync_agents(self):
         """Discovers running Herdr agents, registers them, and provisions WhatsApp groups without duplication."""
         agents = await self.herdr.list_agents()
@@ -320,8 +479,11 @@ class ShepherdCoordinator:
                 if existing_fp != fp:
                     self.registry.register_agent(fp, existing)
 
-                if sess_val and not existing.get("session_id"):
+                session_changed = False
+                if sess_val and existing.get("session_id") != sess_val:
                     existing["session_id"] = sess_val
+                    existing["history_synced"] = False
+                    session_changed = True
 
                 if existing.get("active_pane_id") != pane_id or existing.get("status") == "offline":
                     old_status = existing.get("status")
@@ -338,6 +500,15 @@ class ShepherdCoordinator:
                             existing["group_jid"],
                             f"🟢 *[Shepherd]* Agent reconnected in workspace *{ws_label}* (pane `{pane_id}`). Direct link active."
                         )
+
+                # Sync initial history if this session hasn't synced history yet
+                if sess_val and not existing.get("history_synced"):
+                    existing["history_synced"] = True
+                    self.registry.save()
+                    history = await self.fetch_recent_history(agent_kind, sess_val, pane_id, limit=10)
+                    if history:
+                        logger.info(f"Syncing initial history ({len(history)} msgs) to {existing['group_jid']}")
+                        await self.send_history_context(existing["group_jid"], history)
             else:
                 group_title = f"📁 {ws_label} ({agent_kind.capitalize()})"
 
@@ -378,6 +549,7 @@ class ShepherdCoordinator:
                         "status": "online",
                         "created_at": time.time(),
                         "last_active_at": time.time(),
+                        "history_synced": True,
                     }
                     self.registry.register_agent(fp, entry)
 
@@ -388,6 +560,11 @@ class ShepherdCoordinator:
                         f"• Pane: `{pane_id}`\n\n"
                         f"Messages sent here route directly to this agent. When you type on your computer, desktop prompts will appear with `[PROMPT]`."
                     )
+
+                    history = await self.fetch_recent_history(agent_kind, sess_val, pane_id, limit=10)
+                    if history:
+                        logger.info(f"Syncing initial history ({len(history)} msgs) to new group {group_jid}")
+                        await self.send_history_context(group_jid, history)
                 else:
                     logger.error(f"Failed to create community group for {group_title}")
 
