@@ -13,6 +13,7 @@ Community container (120363000000000008@g.us).
 """
 
 import asyncio
+from collections import deque
 import glob
 import hashlib
 import json
@@ -24,7 +25,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
-import urllib.request
+import aiohttp
 from aiohttp import web
 
 logging.basicConfig(
@@ -167,35 +168,48 @@ class HerdrClient:
 
 
 class WhatsAppClient:
-    """Client for calling the WhatsApp bridge endpoints."""
+    """Client for calling the WhatsApp bridge endpoints using aiohttp."""
 
     def __init__(self, base_url: str):
-        self.base_url = base_url
+        self.base_url = base_url.rstrip("/")
+        self._session: aiohttp.ClientSession | None = None
+
+    async def get_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            timeout = aiohttp.ClientTimeout(total=15, connect=5)
+            self._session = aiohttp.ClientSession(timeout=timeout)
+        return self._session
+
+    async def close(self):
+        if self._session and not self._session.closed:
+            await self._session.close()
 
     async def _post_json(self, endpoint: str, body: dict) -> dict:
         url = f"{self.base_url}{endpoint}"
-        data = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._sync_req, req)
+        try:
+            session = await self.get_session()
+            async with session.post(url, json=body) as resp:
+                if resp.status == 200:
+                    return await resp.json()
+                text = await resp.text()
+                logger.warning(f"POST {url} returned {resp.status}: {text[:100]}")
+                return {"error": f"HTTP {resp.status}: {text}"}
+        except Exception as e:
+            logger.error(f"HTTP request to bridge failed ({url}): {e}")
+            return {"error": str(e)}
 
     async def _get_json(self, endpoint: str) -> dict:
         url = f"{self.base_url}{endpoint}"
-        req = urllib.request.Request(url, method="GET")
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._sync_req, req)
-
-    def _sync_req(self, req) -> dict:
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+            session = await self.get_session()
+            async with session.get(url) as resp:
+                if resp.status == 200:
+                    return await resp.json()
+                text = await resp.text()
+                logger.warning(f"GET {url} returned {resp.status}: {text[:100]}")
+                return {"error": f"HTTP {resp.status}: {text}"}
         except Exception as e:
-            logger.error(f"HTTP request to bridge failed ({req.full_url}): {e}")
+            logger.error(f"HTTP request to bridge failed ({url}): {e}")
             return {"error": str(e)}
 
     async def register_webhook(self, url: str) -> bool:
@@ -306,19 +320,19 @@ class ShepherdCoordinator:
         if not os.path.exists(transcript_path):
             return []
 
-        full_lines = {}
-        if os.path.exists(full_path):
+        def get_full_line(target_idx: int) -> dict:
+            if not os.path.exists(full_path):
+                return {}
             try:
                 with open(full_path, "r", encoding="utf-8") as f:
-                    for idx, line in enumerate(f):
-                        try:
-                            full_lines[idx] = json.loads(line)
-                        except Exception:
-                            pass
-            except Exception as e:
-                logger.warning(f"Error reading transcript_full {session_id}: {e}")
+                    for i, l in enumerate(f):
+                        if i == target_idx:
+                            return json.loads(l)
+            except Exception:
+                pass
+            return {}
 
-        messages = []
+        messages = deque(maxlen=limit)
         try:
             with open(transcript_path, "r", encoding="utf-8") as f:
                 for idx, line in enumerate(f):
@@ -350,7 +364,7 @@ class ShepherdCoordinator:
 
                     elif source == "MODEL" and msg_type == "PLANNER_RESPONSE":
                         if "content" in data.get("truncated_fields", []):
-                            full_data = full_lines.get(idx, {})
+                            full_data = get_full_line(idx)
                             content = full_data.get("content", "")
                         else:
                             content = data.get("content", "")
@@ -366,7 +380,7 @@ class ShepherdCoordinator:
         except Exception as e:
             logger.error(f"Failed to read agy transcript {session_id}: {e}")
 
-        return messages[-limit:]
+        return list(messages)
 
     def get_codex_history(self, session_id: str, limit: int = 10) -> list[dict]:
         """Retrieves recent conversation history from a Codex session rollout."""
@@ -376,7 +390,7 @@ class ShepherdCoordinator:
             return []
         session_file = matches[0]
 
-        messages = []
+        messages = deque(maxlen=limit)
         try:
             with open(session_file, "r", encoding="utf-8") as f:
                 for idx, line in enumerate(f):
@@ -423,7 +437,7 @@ class ShepherdCoordinator:
         except Exception as e:
             logger.error(f"Failed to read codex session {session_id}: {e}")
 
-        return messages[-limit:]
+        return list(messages)
 
     async def fetch_recent_history(self, agent_kind: str, session_id: str | None, pane_id: str | None, limit: int = 10) -> list[dict]:
         """Fetches up to `limit` recent messages between user and agent."""
@@ -680,6 +694,52 @@ class ShepherdCoordinator:
             return True
 
         target_pane = entry.get("active_pane_id")
+
+        # Check for WhatsApp slash commands
+        if body.startswith("/"):
+            cmd = body.split()[0].lower()
+            if cmd in ("/stop", "/cancel", "/interrupt"):
+                logger.info(f"Received stop/interrupt command for pane {target_pane}")
+                if target_pane:
+                    await self.herdr.send_keys_agent(target_pane, "C-c")
+                entry["wa_in_flight"] = False
+                entry["awaiting_turn_completion"] = False
+                asyncio.create_task(self.whatsapp.send_typing(chat_id, "paused"))
+                await self.whatsapp.send_message(
+                    chat_id,
+                    f"🛑 *[Shepherd]* Interrupt signal (`Ctrl+C`) sent to agent pane `{target_pane}`."
+                )
+                return True
+
+            elif cmd == "/status":
+                ws_name = entry.get("workspace") or "unknown"
+                agent_kind = entry.get("agent_kind") or "agent"
+                status = entry.get("status") or "unknown"
+                sess_id = entry.get("session_id") or "N/A"
+                cwd = entry.get("cwd") or "N/A"
+                msg = (
+                    f"📊 *[Shepherd Status]*\n"
+                    f"• *Workspace:* {ws_name}\n"
+                    f"• *Agent:* {agent_kind}\n"
+                    f"• *Pane:* `{target_pane}`\n"
+                    f"• *Status:* {status}\n"
+                    f"• *Session:* `{sess_id}`\n"
+                    f"• *Path:* `{cwd}`"
+                )
+                await self.whatsapp.send_message(chat_id, msg)
+                return True
+
+            elif cmd == "/help":
+                msg = (
+                    f"ℹ️ *[Shepherd Commands]*\n\n"
+                    f"• `/stop` o `/cancel`: Interrumpe la acción actual del agente (Ctrl+C).\n"
+                    f"• `/status`: Muestra el estado del agente, pane y sesión.\n"
+                    f"• `/help`: Muestra este mensaje de ayuda.\n\n"
+                    f"Cualquier otro mensaje se enviará directamente como prompt al agente."
+                )
+                await self.whatsapp.send_message(chat_id, msg)
+                return True
+
         logger.info(f"Routing WhatsApp message from '{chat_id}' to pane '{target_pane}': {body}")
 
         clean_body = body.strip()
@@ -834,8 +894,11 @@ class ShepherdCoordinator:
             active_pane = entry.get("active_pane_id")
             if active_pane and active_pane not in active_pane_ids and entry.get("status") == "online":
                 entry["status"] = "offline"
+                entry["last_typing_sent"] = 0
                 self.registry.save()
                 logger.info(f"Agent '{entry.get('group_name')}' went offline.")
+                if entry.get("group_jid"):
+                    asyncio.create_task(self.whatsapp.send_typing(entry["group_jid"], "paused"))
 
     def _is_terminal_still_working(self, raw_output: str) -> bool:
         """Returns True if the terminal output shows active tools, thinking, or spinners."""
@@ -1008,25 +1071,6 @@ async def main():
     
     registered = await coordinator.whatsapp.register_webhook(WEBHOOK_URL)
     logger.info(f"Registered webhook with WhatsApp Bridge on port 3100: {registered}")
-
-    # Seed the test group we already created if not present
-    fp_seed = "codex:/home/user/Desktop/Coding/budget-app:t1"
-    if not coordinator.registry.get_by_fingerprint(fp_seed):
-        coordinator.registry.register_agent(fp_seed, {
-            "group_jid": "120363000000000007@g.us",
-            "group_name": "📁 budget-app (Codex)",
-            "workspace": "budget-app",
-            "workspace_id": "w5",
-            "cwd": "/home/user/Desktop/Coding/budget-app",
-            "tab_id": "w5:t1",
-            "active_pane_id": "w5:p1",
-            "agent_kind": "codex",
-            "session_id": "01a056dc-50e6-73a3-80ad-8e557a8a1c57",
-            "fingerprint": fp_seed,
-            "status": "online",
-            "created_at": time.time(),
-            "last_active_at": time.time(),
-        })
 
     await coordinator.sync_agents()
 
