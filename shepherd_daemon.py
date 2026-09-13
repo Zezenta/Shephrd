@@ -541,6 +541,10 @@ class ShepherdCoordinator:
                 if msg.get("hash"):
                     synced_ids.add(msg["hash"])
                     synced_ids.add(f"{role}:{msg['hash']}")
+                if role == "user":
+                    entry["last_dispatched_prompt"] = text
+                elif role == "agent":
+                    entry["last_sent_response"] = text
 
         # Keep synced_msg_ids bounded to last 200 entries
         synced_list = list(synced_ids)
@@ -847,45 +851,34 @@ class ShepherdCoordinator:
                     f"⚠️ *[Approval Needed]*\n\n{question}\n\n_(Reply directly here to respond)_"
                 )
 
-            # Check for user prompt entered directly in the terminal on desktop (NOT from WhatsApp)
+            # When agent starts working (e.g. prompt entered on desktop or WhatsApp)
             elif status == "working" and prev_status not in ("working", None):
-                output = await self.herdr.read_agent(pane_id, lines=25)
-                prompt = self._extract_desktop_prompt(output)
-                if prompt:
-                    prompt_clean = prompt.strip()
-                    wa_prompts = entry.get("wa_prompts", [])
-
-                    # Check if this prompt originated from WhatsApp
-                    is_wa_prompt = False
-                    if entry.get("wa_in_flight", False):
-                        is_wa_prompt = True
-                    elif time.time() - entry.get("last_wa_timestamp", 0) < 60:
-                        is_wa_prompt = True
-                    else:
-                        for wp in wa_prompts[-15:]:
-                            if (
-                                prompt_clean == wp
-                                or (len(wp) > 10 and wp.startswith(prompt_clean[:25]))
-                                or (len(prompt_clean) > 10 and prompt_clean.startswith(wp[:25]))
-                            ):
-                                is_wa_prompt = True
-                                break
-
-                    if is_wa_prompt:
-                        # Seen from WhatsApp; update last_dispatched_prompt so we never send it
-                        entry["last_dispatched_prompt"] = prompt_clean
-                    elif prompt_clean != entry.get("last_dispatched_prompt"):
-                        entry["last_dispatched_prompt"] = prompt_clean
+                # 1. Primary: sync structured prompt from transcript/rollout
+                sent_count = await self.sync_missing_history(entry, limit=3)
+                if sent_count == 0 and not entry.get("session_id"):
+                    # 2. Fallback for untracked raw panes without transcript session
+                    output = await self.herdr.read_agent(pane_id, lines=25)
+                    prompt = self._extract_desktop_prompt(output)
+                    if prompt:
+                        prompt_clean = prompt.strip()
                         synced_ids = set(entry.get("synced_msg_ids", []))
-                        synced_ids.add(norm_hash(prompt_clean))
-                        synced_ids.add(f"user:{norm_hash(prompt_clean)}")
-                        entry["synced_msg_ids"] = list(synced_ids)[-200:]
-                        self.registry.save()
-                        logger.info(f"Dispatching desktop [PROMPT] to WhatsApp ({group_jid}): {prompt_clean[:50]}...")
-                        await self.whatsapp.send_message(
-                            group_jid,
-                            f"[PROMPT]\n{prompt_clean}"
+                        p_hash = norm_hash(prompt_clean)
+                        is_synced = (
+                            p_hash in synced_ids
+                            or f"user:{p_hash}" in synced_ids
+                            or prompt_clean == entry.get("last_dispatched_prompt")
                         )
+                        if not is_synced and not entry.get("wa_in_flight", False):
+                            entry["last_dispatched_prompt"] = prompt_clean
+                            synced_ids.add(p_hash)
+                            synced_ids.add(f"user:{p_hash}")
+                            entry["synced_msg_ids"] = list(synced_ids)[-200:]
+                            self.registry.save()
+                            logger.info(f"Dispatching raw desktop [PROMPT] to WhatsApp ({group_jid}): {prompt_clean[:50]}...")
+                            await self.whatsapp.send_message(
+                                group_jid,
+                                f"[PROMPT]\n{prompt_clean}"
+                            )
 
             self.last_seen_status[pane_id] = status
             self.last_seen_seq[pane_id] = seq
