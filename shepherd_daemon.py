@@ -545,6 +545,8 @@ class ShepherdCoordinator:
                     entry["last_dispatched_prompt"] = text
                 elif role == "agent":
                     entry["last_sent_response"] = text
+                    entry["awaiting_turn_completion"] = False
+                    entry["wa_in_flight"] = False
 
         # Keep synced_msg_ids bounded to last 200 entries
         synced_list = list(synced_ids)
@@ -614,9 +616,9 @@ class ShepherdCoordinator:
                             existing["group_jid"],
                             f"🟢 *[Shepherd]* Agent reconnected in workspace *{ws_label}* (pane `{pane_id}`). Direct link active."
                         )
-
-                # Sync any missing messages from history
-                await self.sync_missing_history(existing, limit=10)
+                        await self.sync_missing_history(existing, limit=10)
+                elif session_changed:
+                    await self.sync_missing_history(existing, limit=10)
             else:
                 group_title = f"📁 {ws_label} ({agent_kind.capitalize()})"
 
@@ -811,33 +813,32 @@ class ShepherdCoordinator:
             # Check for turn completion
             if status in ("idle", "done") and entry.get("awaiting_turn_completion"):
                 entry["last_typing_sent"] = 0
+                entry["awaiting_turn_completion"] = False
+                entry["wa_in_flight"] = False
                 asyncio.create_task(self.whatsapp.send_typing(group_jid, "paused"))
 
                 # 1. Primary: sync clean response directly from session transcript/rollout
                 sent_count = await self.sync_missing_history(entry, limit=5)
-                if sent_count > 0:
-                    entry["wa_in_flight"] = False
-                    entry["awaiting_turn_completion"] = False
-                else:
-                    # 2. Fallback to terminal buffer if transcript not available or still writing
+                if sent_count == 0 and not entry.get("session_id"):
+                    # 2. Fallback to terminal buffer ONLY for untracked panes without session ID
                     output = await self.herdr.read_agent(pane_id, lines=80)
                     if not self._is_terminal_still_working(output):
                         cleaned = self._extract_latest_response(output)
                         if cleaned:
-                            if cleaned != entry.get("last_sent_response"):
+                            c_hash = norm_hash(cleaned)
+                            synced_ids = set(entry.get("synced_msg_ids", []))
+                            if (
+                                cleaned != entry.get("last_sent_response")
+                                and c_hash not in synced_ids
+                                and f"agent:{c_hash}" not in synced_ids
+                            ):
                                 entry["last_sent_response"] = cleaned
-                                entry["wa_in_flight"] = False
-                                entry["awaiting_turn_completion"] = False
-                                synced_ids = set(entry.get("synced_msg_ids", []))
-                                synced_ids.add(norm_hash(cleaned))
-                                synced_ids.add(f"agent:{norm_hash(cleaned)}")
+                                synced_ids.add(c_hash)
+                                synced_ids.add(f"agent:{c_hash}")
                                 entry["synced_msg_ids"] = list(synced_ids)[-200:]
                                 self.registry.save()
-                                logger.info(f"Sending completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
+                                logger.info(f"Sending fallback completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
                                 await self.whatsapp.send_message(group_jid, cleaned)
-                            else:
-                                entry["awaiting_turn_completion"] = False
-                                entry["wa_in_flight"] = False
 
             # Check for blocked / approval state
             elif status == "blocked" and prev_status != "blocked":
