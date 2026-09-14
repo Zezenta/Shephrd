@@ -750,6 +750,9 @@ class ShepherdCoordinator:
 
         clean_body = body.strip()
         entry["wa_in_flight"] = True
+        entry["awaiting_turn_completion"] = True
+        entry["turn_started_at"] = time.time()
+        entry["last_typing_sent"] = time.time()
         entry["last_wa_message"] = clean_body
         entry["last_wa_timestamp"] = time.time()
         entry["last_dispatched_prompt"] = clean_body
@@ -802,46 +805,11 @@ class ShepherdCoordinator:
 
             group_jid = entry.get("group_jid")
 
-            # Mark when agent enters working state and maintain typing presence
-            if status == "working":
-                entry["awaiting_turn_completion"] = True
-                now = time.time()
-                if now - entry.get("last_typing_sent", 0) > 4:
-                    entry["last_typing_sent"] = now
-                    asyncio.create_task(self.whatsapp.send_typing(group_jid, "composing"))
+            now = time.time()
 
-            # Check for turn completion
-            if status in ("idle", "done") and entry.get("awaiting_turn_completion"):
-                entry["last_typing_sent"] = 0
+            # 1. Check for blocked / approval state
+            if status == "blocked" and prev_status != "blocked":
                 entry["awaiting_turn_completion"] = False
-                entry["wa_in_flight"] = False
-                asyncio.create_task(self.whatsapp.send_typing(group_jid, "paused"))
-
-                # 1. Primary: sync clean response directly from session transcript/rollout
-                sent_count = await self.sync_missing_history(entry, limit=5)
-                if sent_count == 0 and not entry.get("session_id"):
-                    # 2. Fallback to terminal buffer ONLY for untracked panes without session ID
-                    output = await self.herdr.read_agent(pane_id, lines=80)
-                    if not self._is_terminal_still_working(output):
-                        cleaned = self._extract_latest_response(output)
-                        if cleaned:
-                            c_hash = norm_hash(cleaned)
-                            synced_ids = set(entry.get("synced_msg_ids", []))
-                            if (
-                                cleaned != entry.get("last_sent_response")
-                                and c_hash not in synced_ids
-                                and f"agent:{c_hash}" not in synced_ids
-                            ):
-                                entry["last_sent_response"] = cleaned
-                                synced_ids.add(c_hash)
-                                synced_ids.add(f"agent:{c_hash}")
-                                entry["synced_msg_ids"] = list(synced_ids)[-200:]
-                                self.registry.save()
-                                logger.info(f"Sending fallback completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
-                                await self.whatsapp.send_message(group_jid, cleaned)
-
-            # Check for blocked / approval state
-            elif status == "blocked" and prev_status != "blocked":
                 entry["last_typing_sent"] = 0
                 asyncio.create_task(self.whatsapp.send_typing(group_jid, "paused"))
                 output = await self.herdr.read_agent(pane_id, lines=30)
@@ -852,12 +820,17 @@ class ShepherdCoordinator:
                     f"⚠️ *[Approval Needed]*\n\n{question}\n\n_(Reply directly here to respond)_"
                 )
 
-            # When agent starts working (e.g. prompt entered on desktop or WhatsApp)
+            # 2. When agent starts working (e.g. prompt entered on desktop)
             elif status == "working" and prev_status not in ("working", None):
-                # 1. Primary: sync structured prompt from transcript/rollout
+                entry["awaiting_turn_completion"] = True
+                entry["turn_started_at"] = now
+                entry["last_typing_sent"] = now
+                asyncio.create_task(self.whatsapp.send_typing(group_jid, "composing"))
+
+                # Sync structured prompt from transcript/rollout
                 sent_count = await self.sync_missing_history(entry, limit=3)
                 if sent_count == 0 and not entry.get("session_id"):
-                    # 2. Fallback for untracked raw panes without transcript session
+                    # Fallback for untracked raw panes without transcript session
                     output = await self.herdr.read_agent(pane_id, lines=25)
                     prompt = self._extract_desktop_prompt(output)
                     if prompt:
@@ -880,6 +853,80 @@ class ShepherdCoordinator:
                                 group_jid,
                                 f"[PROMPT]\n{prompt_clean}"
                             )
+
+            # 3. Check turn completion and typing presence
+            if entry.get("awaiting_turn_completion"):
+                # Try syncing any newly completed responses
+                sent_count = await self.sync_missing_history(entry, limit=5)
+
+                turn_finished = False
+                if sent_count > 0 or status in ("idle", "done"):
+                    turn_finished = True
+                else:
+                    # Check if session history latest message is already an agent response
+                    if entry.get("session_id"):
+                        history = await self.fetch_recent_history(
+                            entry.get("agent_kind"), entry.get("session_id"), pane_id, limit=3
+                        )
+                        if history and history[-1].get("role") == "agent":
+                            synced_ids = set(entry.get("synced_msg_ids", []))
+                            last_msg = history[-1]
+                            m_id = last_msg.get("id")
+                            m_hash = last_msg.get("hash")
+                            if (
+                                (m_id and m_id in synced_ids)
+                                or (m_hash and m_hash in synced_ids)
+                                or (m_hash and f"agent:{m_hash}" in synced_ids)
+                            ):
+                                turn_finished = True
+
+                    # Also check terminal output for idle interactive prompt (e.g. background task left running)
+                    if not turn_finished:
+                        output = await self.herdr.read_agent(pane_id, lines=40)
+                        if self._is_terminal_idle_prompt(output):
+                            turn_finished = True
+
+                    # Safety timeout cap (3 minutes max typing duration per prompt)
+                    turn_duration = now - entry.get("turn_started_at", 0)
+                    if turn_duration > 180:
+                        turn_finished = True
+
+                if turn_finished:
+                    entry["awaiting_turn_completion"] = False
+                    entry["last_typing_sent"] = 0
+                    entry["wa_in_flight"] = False
+                    asyncio.create_task(self.whatsapp.send_typing(group_jid, "paused"))
+
+                    # Fallback for untracked raw panes without session ID if not sent yet
+                    if sent_count == 0 and not entry.get("session_id"):
+                        output = await self.herdr.read_agent(pane_id, lines=80)
+                        if not self._is_terminal_still_working(output):
+                            cleaned = self._extract_latest_response(output)
+                            if cleaned:
+                                c_hash = norm_hash(cleaned)
+                                synced_ids = set(entry.get("synced_msg_ids", []))
+                                if (
+                                    cleaned != entry.get("last_sent_response")
+                                    and c_hash not in synced_ids
+                                    and f"agent:{c_hash}" not in synced_ids
+                                ):
+                                    entry["last_sent_response"] = cleaned
+                                    synced_ids.add(c_hash)
+                                    synced_ids.add(f"agent:{c_hash}")
+                                    entry["synced_msg_ids"] = list(synced_ids)[-200:]
+                                    self.registry.save()
+                                    logger.info(f"Sending fallback completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
+                                    await self.whatsapp.send_message(group_jid, cleaned)
+                else:
+                    # Still actively working: refresh typing presence every 4s
+                    if now - entry.get("last_typing_sent", 0) > 4:
+                        entry["last_typing_sent"] = now
+                        asyncio.create_task(self.whatsapp.send_typing(group_jid, "composing"))
+            else:
+                # Not awaiting completion: ensure typing presence is stopped
+                if entry.get("last_typing_sent", 0) > 0:
+                    entry["last_typing_sent"] = 0
+                    asyncio.create_task(self.whatsapp.send_typing(group_jid, "paused"))
 
             self.last_seen_status[pane_id] = status
             self.last_seen_seq[pane_id] = seq
@@ -908,6 +955,16 @@ class ShepherdCoordinator:
             if "Working..." in line or "working..." in line:
                 return True
         return False
+
+    def _is_terminal_idle_prompt(self, raw_output: str) -> bool:
+        """Returns True if the terminal is showing an idle interactive prompt waiting for user input."""
+        lines = [l.strip() for l in raw_output.splitlines() if l.strip()]
+        if not lines:
+            return False
+        bottom = lines[-6:]
+        has_prompt = any(line in (">", "›") or line.startswith("> ") or line.startswith("› ") for line in bottom)
+        is_working = self._is_terminal_still_working(raw_output)
+        return has_prompt and not is_working
 
     def _extract_desktop_prompt(self, raw_output: str) -> str | None:
         """Extracts the user prompt line from recent terminal unwrapped output."""
