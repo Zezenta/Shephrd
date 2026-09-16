@@ -52,6 +52,49 @@ def norm_hash(text: str) -> str:
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
 
 
+def chunk_markdown(text: str, max_chunk: int = 3800) -> list[str]:
+    """Splits a long markdown message into clean chunks, preserving code fences and line breaks."""
+    if len(text) <= max_chunk:
+        return [text]
+
+    chunks = []
+    lines = text.splitlines(keepends=True)
+    current_chunk = []
+    current_len = 0
+    in_code_block = False
+    code_block_fence = "```"
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            if not in_code_block:
+                in_code_block = True
+                code_block_fence = stripped
+            else:
+                in_code_block = False
+
+        if current_len + len(line) > max_chunk and current_chunk:
+            chunk_str = "".join(current_chunk)
+            if in_code_block:
+                chunk_str += "\n```"
+            chunks.append(chunk_str.strip())
+            current_chunk = []
+            current_len = 0
+            if in_code_block:
+                current_chunk.append(code_block_fence + "\n")
+                current_len = len(code_block_fence) + 1
+
+        current_chunk.append(line)
+        current_len += len(line)
+
+    if current_chunk:
+        chunk_str = "".join(current_chunk).strip()
+        if chunk_str:
+            chunks.append(chunk_str)
+
+    return chunks if chunks else [text]
+
+
 class ShepherdRegistry:
     def __init__(self, filepath: str):
         self.filepath = filepath
@@ -67,11 +110,18 @@ class ShepherdRegistry:
         return {"agents": {}, "community_jid": COMMUNITY_JID}
 
     def save(self):
+        tmp_file = f"{self.filepath}.tmp.{os.getpid()}"
         try:
-            with open(self.filepath, "w", encoding="utf-8") as f:
+            with open(tmp_file, "w", encoding="utf-8") as f:
                 json.dump(self.data, f, indent=2, ensure_ascii=False)
+            os.replace(tmp_file, self.filepath)
         except Exception as e:
             logger.error(f"Failed to save registry: {e}")
+            if os.path.exists(tmp_file):
+                try:
+                    os.remove(tmp_file)
+                except Exception:
+                    pass
 
     def get_by_fingerprint(self, fp: str) -> dict | None:
         return self.data.get("agents", {}).get(fp)
@@ -522,11 +572,7 @@ class ShepherdCoordinator:
             else:
                 formatted = text
 
-            max_chunk = 3800
-            if len(formatted) > max_chunk:
-                chunks = [formatted[i:i + max_chunk] for i in range(0, len(formatted), max_chunk)]
-            else:
-                chunks = [formatted]
+            chunks = chunk_markdown(formatted, max_chunk=3800)
 
             sent_ok = True
             for chunk in chunks:
@@ -933,7 +979,9 @@ class ShepherdCoordinator:
                                     entry["synced_msg_ids"] = list(synced_ids)[-200:]
                                     self.registry.save()
                                     logger.info(f"Sending fallback completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
-                                    await self.whatsapp.send_message(group_jid, cleaned)
+                                    for c in chunk_markdown(cleaned, max_chunk=3800):
+                                        await self.whatsapp.send_message(group_jid, c)
+                                        await asyncio.sleep(0.6)
                 else:
                     # Still actively working: refresh typing presence every 4s
                     if now - entry.get("last_typing_sent", 0) > 4:
