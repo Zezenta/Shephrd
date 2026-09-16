@@ -557,6 +557,27 @@ class ShepherdCoordinator:
         self.registry.save()
         return len(missing_messages)
 
+    async def seed_known_history(self, entry: dict):
+        """Marks all current messages in the agent's history as synced to prevent replaying past messages."""
+        agent_kind = entry.get("agent_kind")
+        session_id = entry.get("session_id")
+        pane_id = entry.get("active_pane_id")
+
+        history = await self.fetch_recent_history(agent_kind, session_id, pane_id, limit=50)
+        if not history:
+            return
+
+        synced_ids = set(entry.get("synced_msg_ids", []))
+        for msg in history:
+            if msg.get("id"):
+                synced_ids.add(msg["id"])
+            if msg.get("hash"):
+                synced_ids.add(msg["hash"])
+                synced_ids.add(f"{msg.get('role')}:{msg['hash']}")
+
+        entry["synced_msg_ids"] = list(synced_ids)[-200:]
+        self.registry.save()
+
     async def sync_agents(self):
         """Discovers running Herdr agents, registers them, and provisions WhatsApp groups without duplication."""
         agents = await self.herdr.list_agents()
@@ -595,11 +616,10 @@ class ShepherdCoordinator:
                 if existing_fp != fp:
                     self.registry.register_agent(fp, existing)
 
-                session_changed = False
                 if sess_val and existing.get("session_id") != sess_val:
                     existing["session_id"] = sess_val
-                    existing["synced_msg_ids"] = []
-                    session_changed = True
+                    # Pre-seed existing messages from the new session as known so they aren't replayed
+                    await self.seed_known_history(existing)
 
                 if existing.get("active_pane_id") != pane_id or existing.get("status") == "offline":
                     old_status = existing.get("status")
@@ -616,9 +636,6 @@ class ShepherdCoordinator:
                             existing["group_jid"],
                             f"🟢 *[Shepherd]* Agent reconnected in workspace *{ws_label}* (pane `{pane_id}`). Direct link active."
                         )
-                        await self.sync_missing_history(existing, limit=10)
-                elif session_changed:
-                    await self.sync_missing_history(existing, limit=10)
             else:
                 group_title = f"📁 {ws_label} ({agent_kind.capitalize()})"
 
