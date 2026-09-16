@@ -1,0 +1,623 @@
+"""
+Core Shepherd Coordinator orchestrating Herdr terminal agents and WhatsApp Community chats.
+"""
+
+import asyncio
+import logging
+import os
+import time
+
+from shepherd.config import (
+    COMMUNITY_JID,
+    USER_PHONE,
+    USER_LID,
+    BRIDGE_BASE_URL,
+    HERDR_SOCK_PATH,
+    REGISTRY_FILE,
+    TYPING_TIMEOUT_SECONDS,
+    MAX_MESSAGE_CHUNK,
+)
+from shepherd.registry import ShepherdRegistry
+from shepherd.clients.herdr import HerdrClient
+from shepherd.clients.whatsapp import WhatsAppClient
+from shepherd.parsers.history import fetch_recent_history
+from shepherd.parsers.terminal import (
+    is_terminal_idle_prompt,
+    is_terminal_still_working,
+    extract_desktop_prompt,
+    extract_question_dialog,
+    extract_latest_response,
+)
+from shepherd.utils import norm_hash, chunk_markdown
+
+logger = logging.getLogger("shepherd.coordinator")
+
+
+class ShepherdCoordinator:
+    def __init__(
+        self,
+        registry_file: str = REGISTRY_FILE,
+        herdr_sock_path: str = HERDR_SOCK_PATH,
+        bridge_base_url: str = BRIDGE_BASE_URL,
+    ):
+        self.registry = ShepherdRegistry(registry_file)
+        self.herdr = HerdrClient(herdr_sock_path)
+        self.whatsapp = WhatsAppClient(bridge_base_url)
+        self.last_seen_output = {}  # pane_id -> text
+        self.last_seen_status = {}  # pane_id -> status
+        self.last_seen_seq = {}     # pane_id -> seq
+
+    def compute_fingerprint(self, agent_dict: dict, workspace_dict: dict = None) -> str:
+        """Computes a stable fingerprint for an agent."""
+        agent_kind = agent_dict.get("agent") or "unknown"
+        agent_session = agent_dict.get("agent_session") or {}
+        sess_val = agent_session.get("value")
+
+        if sess_val:
+            return f"{agent_kind}:{sess_val}"
+
+        cwd = agent_dict.get("cwd") or (workspace_dict.get("label") if workspace_dict else "general")
+        tab_id = agent_dict.get("tab_id") or "t1"
+        return f"{agent_kind}:{cwd}:{tab_id}"
+
+    def find_existing_agent_entry(self, agent_dict: dict, ws_dict: dict, fp: str) -> tuple[str | None, dict | None]:
+        """Finds an existing registry entry across multiple identifiers to prevent duplicate groups."""
+        # 1. Direct fingerprint match
+        entry = self.registry.get_by_fingerprint(fp)
+        if entry:
+            return fp, entry
+
+        agent_kind = agent_dict.get("agent") or "unknown"
+        agent_session = agent_dict.get("agent_session") or {}
+        sess_val = agent_session.get("value")
+        cwd = agent_dict.get("cwd", "")
+        ws_id = agent_dict.get("workspace_id")
+        ws_label = ws_dict.get("label") or os.path.basename(cwd) or "workspace"
+        expected_title = f"📁 {ws_label} ({agent_kind.capitalize()})"
+
+        agents = self.registry.data.get("agents", {})
+
+        # 2. Match by session ID if present
+        if sess_val:
+            for existing_fp, existing in agents.items():
+                if existing.get("session_id") == sess_val:
+                    return existing_fp, existing
+
+        # 3. Match by exact group name
+        for existing_fp, existing in agents.items():
+            if existing.get("group_name") == expected_title:
+                return existing_fp, existing
+
+        # 4. Match by exact cwd + agent_kind
+        if cwd:
+            for existing_fp, existing in agents.items():
+                if existing.get("cwd") == cwd and existing.get("agent_kind") == agent_kind:
+                    return existing_fp, existing
+
+        # 5. Match by workspace label + agent_kind
+        for existing_fp, existing in agents.items():
+            if existing.get("workspace") == ws_label and existing.get("agent_kind") == agent_kind:
+                return existing_fp, existing
+
+        # 6. Match by workspace_id + agent_kind
+        if ws_id:
+            for existing_fp, existing in agents.items():
+                if existing.get("workspace_id") == ws_id and existing.get("agent_kind") == agent_kind:
+                    return existing_fp, existing
+
+        return None, None
+
+    async def seed_known_history(self, entry: dict):
+        """Marks all current messages in the agent's history as synced to prevent replaying past messages."""
+        agent_kind = entry.get("agent_kind")
+        session_id = entry.get("session_id")
+        pane_id = entry.get("active_pane_id")
+
+        history = await fetch_recent_history(
+            self.herdr, agent_kind, session_id, pane_id, extract_latest_response, limit=50
+        )
+        if not history:
+            return
+
+        synced_ids = set(entry.get("synced_msg_ids", []))
+        for msg in history:
+            if msg.get("id"):
+                synced_ids.add(msg["id"])
+            if msg.get("hash"):
+                synced_ids.add(msg["hash"])
+                synced_ids.add(f"{msg.get('role')}:{msg['hash']}")
+
+        entry["synced_msg_ids"] = list(synced_ids)[-200:]
+        self.registry.save()
+
+    async def sync_missing_history(self, entry: dict, limit: int = 10) -> int:
+        """Fetches recent history and sends only missing messages individually to WhatsApp."""
+        agent_kind = entry.get("agent_kind")
+        session_id = entry.get("session_id")
+        pane_id = entry.get("active_pane_id")
+        group_jid = entry.get("group_jid")
+
+        if not group_jid:
+            return 0
+
+        history = await fetch_recent_history(
+            self.herdr, agent_kind, session_id, pane_id, extract_latest_response, limit=limit
+        )
+        if not history:
+            return 0
+
+        synced_ids = set(entry.get("synced_msg_ids", []))
+
+        # Backfill initial synced_ids from existing fields if empty
+        if not synced_ids:
+            if entry.get("last_sent_response"):
+                synced_ids.add(norm_hash(entry["last_sent_response"]))
+                synced_ids.add(f"agent:{norm_hash(entry['last_sent_response'])}")
+            if entry.get("last_dispatched_prompt"):
+                synced_ids.add(norm_hash(entry["last_dispatched_prompt"]))
+                synced_ids.add(f"user:{norm_hash(entry['last_dispatched_prompt'])}")
+            for wp in entry.get("wa_prompts", []):
+                synced_ids.add(norm_hash(wp))
+                synced_ids.add(f"user:{norm_hash(wp)}")
+
+        missing_messages = []
+        for msg in history:
+            m_id = msg.get("id")
+            m_hash = msg.get("hash")
+            role = msg.get("role")
+            if (
+                (m_id and m_id in synced_ids)
+                or (m_hash and m_hash in synced_ids)
+                or (m_hash and f"{role}:{m_hash}" in synced_ids)
+            ):
+                continue
+            missing_messages.append(msg)
+
+        if not missing_messages:
+            return 0
+
+        logger.info(f"Sending {len(missing_messages)} missing messages individually to WhatsApp ({group_jid})...")
+
+        for msg in missing_messages:
+            role = msg.get("role")
+            text = msg.get("text", "").strip()
+            if not text:
+                continue
+
+            if role == "user":
+                formatted = f"[PROMPT]\n{text}"
+            else:
+                formatted = text
+
+            chunks = chunk_markdown(formatted, max_chunk=MAX_MESSAGE_CHUNK)
+
+            sent_ok = True
+            for chunk in chunks:
+                ok = await self.whatsapp.send_message(group_jid, chunk)
+                if not ok:
+                    sent_ok = False
+                await asyncio.sleep(0.6)
+
+            if sent_ok:
+                if msg.get("id"):
+                    synced_ids.add(msg["id"])
+                if msg.get("hash"):
+                    synced_ids.add(msg["hash"])
+                    synced_ids.add(f"{role}:{msg['hash']}")
+                if role == "user":
+                    entry["last_dispatched_prompt"] = text
+                elif role == "agent":
+                    entry["last_sent_response"] = text
+                    entry["awaiting_turn_completion"] = False
+                    entry["wa_in_flight"] = False
+
+        # Keep synced_msg_ids bounded to last 200 entries
+        synced_list = list(synced_ids)
+        if len(synced_list) > 200:
+            synced_list = synced_list[-200:]
+
+        entry["synced_msg_ids"] = synced_list
+        self.registry.save()
+        return len(missing_messages)
+
+    async def sync_agents(self):
+        """Discovers running Herdr agents, registers them, and provisions WhatsApp groups without duplication."""
+        agents = await self.herdr.list_agents()
+        snapshot = await self.herdr.get_snapshot()
+        workspaces = {w["workspace_id"]: w for w in snapshot.get("workspaces", [])}
+
+        for agent in agents:
+            pane_id = agent.get("pane_id")
+            if not pane_id:
+                continue
+
+            cwd = agent.get("cwd", "")
+            ws_id = agent.get("workspace_id")
+            ws = workspaces.get(ws_id, {})
+            ws_label = ws.get("label") or os.path.basename(cwd) or "workspace"
+            agent_kind = agent.get("agent") or "agent"
+            sess_val = (agent.get("agent_session") or {}).get("value")
+
+            fp = self.compute_fingerprint(agent, ws)
+
+            # Ignore root home directory sessions (~ / /home/user) or blacklisted fingerprints
+            ignored_fps = self.registry.data.get("ignored_fingerprints", [])
+            if cwd == "/home/user" or ws_label == "~":
+                continue
+            if (
+                fp in ignored_fps
+                or (sess_val and f"{agent_kind}:{sess_val}" in ignored_fps)
+                or (sess_val and sess_val in ignored_fps)
+            ):
+                continue
+
+            existing_fp, existing = self.find_existing_agent_entry(agent, ws, fp)
+
+            if existing:
+                # Update fingerprint alias if session was discovered
+                if existing_fp != fp:
+                    self.registry.register_agent(fp, existing)
+
+                if sess_val and existing.get("session_id") != sess_val:
+                    existing["session_id"] = sess_val
+                    # Pre-seed existing messages from the new session as known so they aren't replayed
+                    await self.seed_known_history(existing)
+
+                if existing.get("active_pane_id") != pane_id or existing.get("status") == "offline":
+                    old_status = existing.get("status")
+                    existing["active_pane_id"] = pane_id
+                    existing["workspace_id"] = ws_id
+                    existing["tab_id"] = agent.get("tab_id")
+                    existing["cwd"] = cwd
+                    existing["status"] = "online"
+                    existing["last_active_at"] = time.time()
+                    self.registry.save()
+
+                    if old_status == "offline":
+                        await self.whatsapp.send_message(
+                            existing["group_jid"],
+                            f"🟢 *[Shepherd]* Agent reconnected in workspace *{ws_label}* (pane `{pane_id}`). Direct link active."
+                        )
+            else:
+                group_title = f"📁 {ws_label} ({agent_kind.capitalize()})"
+
+                # Safety check: see if a WhatsApp group with this exact title already exists on WhatsApp
+                existing_wa_jid = None
+                groups_res = await self.whatsapp.get_groups()
+                if groups_res.get("success"):
+                    for g_jid, g_info in groups_res.get("groups", {}).items():
+                        if g_info.get("subject") == group_title:
+                            existing_wa_jid = g_jid
+                            logger.info(f"Reusing existing WhatsApp group '{group_title}' ({g_jid}) instead of creating duplicate.")
+                            break
+
+                if existing_wa_jid:
+                    group_jid = existing_wa_jid
+                else:
+                    logger.info(f"Provisioning new WhatsApp group '{group_title}' for fingerprint: {fp}")
+                    res = await self.whatsapp.create_community_group(
+                        subject=group_title,
+                        participants=[USER_PHONE],
+                        community_jid=COMMUNITY_JID,
+                    )
+                    group = res.get("group")
+                    group_jid = group.get("id") if group else None
+
+                if group_jid:
+                    entry = {
+                        "group_jid": group_jid,
+                        "group_name": group_title,
+                        "workspace": ws_label,
+                        "workspace_id": ws_id,
+                        "cwd": cwd,
+                        "tab_id": agent.get("tab_id"),
+                        "active_pane_id": pane_id,
+                        "agent_kind": agent_kind,
+                        "session_id": sess_val,
+                        "fingerprint": fp,
+                        "status": "online",
+                        "created_at": time.time(),
+                        "last_active_at": time.time(),
+                        "synced_msg_ids": [],
+                    }
+                    self.registry.register_agent(fp, entry)
+
+                    await self.whatsapp.send_message(
+                        group_jid,
+                        f"🐑 *[Shepherd]* Direct line established with *{ws_label} ({agent_kind})*.\n"
+                        f"• Workspace: `{cwd}`\n"
+                        f"• Pane: `{pane_id}`\n\n"
+                        f"Messages sent here route directly to this agent. When you type on your computer, desktop prompts will appear with `[PROMPT]`."
+                    )
+
+                    await self.sync_missing_history(entry, limit=10)
+                else:
+                    logger.error(f"Failed to create community group for {group_title}")
+
+    async def handle_whatsapp_message(self, data: dict) -> bool:
+        """Handles incoming messages sent from WhatsApp into one of the agent groups."""
+        chat_id = data.get("chatId")
+        if not chat_id or not chat_id.endswith("@g.us"):
+            return False
+
+        fp, entry = self.registry.get_by_group_jid(chat_id)
+        if not entry:
+            return False
+
+        body = (data.get("body") or "").strip()
+        if not body:
+            return True
+
+        sender_id = data.get("senderId", "")
+        is_from_user = (
+            USER_PHONE in sender_id
+            or USER_LID in sender_id
+            or not data.get("fromMe", False)
+        )
+
+        if not is_from_user:
+            return True
+
+        target_pane = entry.get("active_pane_id")
+
+        # Check for WhatsApp slash commands
+        if body.startswith("/"):
+            cmd = body.split()[0].lower()
+            if cmd in ("/stop", "/cancel", "/interrupt"):
+                logger.info(f"Received stop/interrupt command for pane {target_pane}")
+                if target_pane:
+                    await self.herdr.send_keys_agent(target_pane, "C-c")
+                entry["wa_in_flight"] = False
+                entry["awaiting_turn_completion"] = False
+                asyncio.create_task(self.whatsapp.send_typing(chat_id, "paused"))
+                await self.whatsapp.send_message(
+                    chat_id,
+                    f"🛑 *[Shepherd]* Interrupt signal (`Ctrl+C`) sent to agent pane `{target_pane}`."
+                )
+                return True
+
+            elif cmd == "/status":
+                ws_name = entry.get("workspace") or "unknown"
+                agent_kind = entry.get("agent_kind") or "agent"
+                status = entry.get("status") or "unknown"
+                sess_id = entry.get("session_id") or "N/A"
+                cwd = entry.get("cwd") or "N/A"
+                msg = (
+                    f"📊 *[Shepherd Status]*\n"
+                    f"• *Workspace:* {ws_name}\n"
+                    f"• *Agent:* {agent_kind}\n"
+                    f"• *Pane:* `{target_pane}`\n"
+                    f"• *Status:* {status}\n"
+                    f"• *Session:* `{sess_id}`\n"
+                    f"• *Path:* `{cwd}`"
+                )
+                await self.whatsapp.send_message(chat_id, msg)
+                return True
+
+            elif cmd in ("/list", "/agents"):
+                agents = await self.herdr.list_agents()
+                if not agents:
+                    await self.whatsapp.send_message(chat_id, "📋 *[Shepherd]* No active Herdr agents detected.")
+                else:
+                    lines = ["📋 *[Active Herdr Agents]*"]
+                    for a in agents:
+                        p = a.get("pane_id", "?")
+                        k = a.get("agent", "agent")
+                        s = a.get("agent_status", "unknown")
+                        d = os.path.basename(a.get("cwd", "")) or "root"
+                        lines.append(f"• `{p}` | *{d}* ({k}) — `{s}`")
+                    await self.whatsapp.send_message(chat_id, "\n".join(lines))
+                return True
+
+            elif cmd == "/ping":
+                await self.whatsapp.send_message(chat_id, "🏓 *[Shepherd]* Pong! Daemon & bridge connection alive.")
+                return True
+
+            elif cmd == "/help":
+                msg = (
+                    f"ℹ️ *[Shepherd Commands]*\n\n"
+                    f"• `/stop` o `/cancel`: Interrumpe la acción actual del agente (Ctrl+C).\n"
+                    f"• `/status`: Muestra el estado del agente, pane y sesión.\n"
+                    f"• `/list`: Lista todos los agentes y panes activos en Herdr.\n"
+                    f"• `/ping`: Verifica conectividad con el daemon.\n"
+                    f"• `/help`: Muestra este mensaje de ayuda.\n\n"
+                    f"Cualquier otro mensaje se enviará directamente como prompt al agente."
+                )
+                await self.whatsapp.send_message(chat_id, msg)
+                return True
+
+        logger.info(f"Routing WhatsApp message from '{chat_id}' to pane '{target_pane}': {body}")
+
+        clean_body = body.strip()
+        entry["wa_in_flight"] = True
+        entry["awaiting_turn_completion"] = True
+        entry["turn_started_at"] = time.time()
+        entry["last_typing_sent"] = time.time()
+        entry["last_wa_message"] = clean_body
+        entry["last_wa_timestamp"] = time.time()
+        entry["last_dispatched_prompt"] = clean_body
+        wa_prompts = entry.setdefault("wa_prompts", [])
+        wa_prompts.append(clean_body)
+        if len(wa_prompts) > 30:
+            wa_prompts.pop(0)
+
+        synced_ids = set(entry.get("synced_msg_ids", []))
+        synced_ids.add(norm_hash(clean_body))
+        synced_ids.add(f"user:{norm_hash(clean_body)}")
+        entry["synced_msg_ids"] = list(synced_ids)[-200:]
+        self.registry.save()
+
+        # Immediately set writing presence so user sees feedback right away
+        asyncio.create_task(self.whatsapp.send_typing(chat_id, "composing"))
+
+        last_status = self.last_seen_status.get(target_pane)
+        if last_status == "blocked":
+            await self.herdr.prompt_agent(target_pane, body)
+        else:
+            await self.herdr.prompt_agent(target_pane, body)
+
+        return True
+
+    async def poll_agent_terminal_changes(self):
+        """Polls active agent panes in Herdr for state transitions, questions, and completions."""
+        agents = await self.herdr.list_agents()
+        active_pane_ids = set()
+
+        for agent in agents:
+            pane_id = agent.get("pane_id")
+            if not pane_id:
+                continue
+            active_pane_ids.add(pane_id)
+
+            status = agent.get("agent_status")
+            seq = agent.get("state_change_seq", 0)
+            prev_status = self.last_seen_status.get(pane_id)
+            prev_seq = self.last_seen_seq.get(pane_id, -1)
+
+            entry = None
+            for fp_key, e in self.registry.data.get("agents", {}).items():
+                if e.get("active_pane_id") == pane_id:
+                    entry = e
+                    break
+
+            if not entry:
+                continue
+
+            group_jid = entry.get("group_jid")
+            now = time.time()
+
+            # 1. Check for blocked / approval state
+            if status == "blocked" and prev_status != "blocked":
+                entry["awaiting_turn_completion"] = False
+                entry["last_typing_sent"] = 0
+                asyncio.create_task(self.whatsapp.send_typing(group_jid, "paused"))
+                output = await self.herdr.read_agent(pane_id, lines=30)
+                question = extract_question_dialog(output)
+                logger.info(f"Pane '{pane_id}' blocked; sending approval request to WhatsApp ({group_jid})")
+                await self.whatsapp.send_message(
+                    group_jid,
+                    f"⚠️ *[Approval Needed]*\n\n{question}\n\n_(Reply directly here to respond)_"
+                )
+
+            # 2. When agent starts working (e.g. prompt entered on desktop)
+            elif status == "working" and prev_status not in ("working", None):
+                entry["awaiting_turn_completion"] = True
+                entry["turn_started_at"] = now
+                entry["last_typing_sent"] = now
+                asyncio.create_task(self.whatsapp.send_typing(group_jid, "composing"))
+
+                # Sync structured prompt from transcript/rollout
+                sent_count = await self.sync_missing_history(entry, limit=3)
+                if sent_count == 0 and not entry.get("session_id"):
+                    # Fallback for untracked raw panes without transcript session
+                    output = await self.herdr.read_agent(pane_id, lines=25)
+                    prompt = extract_desktop_prompt(output)
+                    if prompt:
+                        prompt_clean = prompt.strip()
+                        synced_ids = set(entry.get("synced_msg_ids", []))
+                        p_hash = norm_hash(prompt_clean)
+                        is_synced = (
+                            p_hash in synced_ids
+                            or f"user:{p_hash}" in synced_ids
+                            or prompt_clean == entry.get("last_dispatched_prompt")
+                        )
+                        if not is_synced and not entry.get("wa_in_flight", False):
+                            entry["last_dispatched_prompt"] = prompt_clean
+                            synced_ids.add(p_hash)
+                            synced_ids.add(f"user:{p_hash}")
+                            entry["synced_msg_ids"] = list(synced_ids)[-200:]
+                            self.registry.save()
+                            logger.info(f"Dispatching raw desktop [PROMPT] to WhatsApp ({group_jid}): {prompt_clean[:50]}...")
+                            await self.whatsapp.send_message(
+                                group_jid,
+                                f"[PROMPT]\n{prompt_clean}"
+                            )
+
+            # 3. Check turn completion and typing presence
+            if entry.get("awaiting_turn_completion"):
+                # Try syncing any newly completed responses
+                sent_count = await self.sync_missing_history(entry, limit=5)
+
+                turn_finished = False
+                if sent_count > 0 or status in ("idle", "done"):
+                    turn_finished = True
+                else:
+                    # Check if session history latest message is already an agent response
+                    if entry.get("session_id"):
+                        history = await fetch_recent_history(
+                            self.herdr, entry.get("agent_kind"), entry.get("session_id"), pane_id, extract_latest_response, limit=3
+                        )
+                        if history and history[-1].get("role") == "agent":
+                            synced_ids = set(entry.get("synced_msg_ids", []))
+                            last_msg = history[-1]
+                            m_id = last_msg.get("id")
+                            m_hash = last_msg.get("hash")
+                            if (
+                                (m_id and m_id in synced_ids)
+                                or (m_hash and m_hash in synced_ids)
+                                or (m_hash and f"agent:{m_hash}" in synced_ids)
+                            ):
+                                turn_finished = True
+
+                    # Also check terminal output for idle interactive prompt (e.g. background task left running)
+                    if not turn_finished:
+                        output = await self.herdr.read_agent(pane_id, lines=40)
+                        if is_terminal_idle_prompt(output):
+                            turn_finished = True
+
+                    # Safety timeout cap
+                    turn_duration = now - entry.get("turn_started_at", 0)
+                    if turn_duration > TYPING_TIMEOUT_SECONDS:
+                        turn_finished = True
+
+                if turn_finished:
+                    entry["awaiting_turn_completion"] = False
+                    entry["last_typing_sent"] = 0
+                    entry["wa_in_flight"] = False
+                    asyncio.create_task(self.whatsapp.send_typing(group_jid, "paused"))
+
+                    # Fallback for untracked raw panes without session ID if not sent yet
+                    if sent_count == 0 and not entry.get("session_id"):
+                        output = await self.herdr.read_agent(pane_id, lines=80)
+                        if not is_terminal_still_working(output):
+                            cleaned = extract_latest_response(output)
+                            if cleaned:
+                                c_hash = norm_hash(cleaned)
+                                synced_ids = set(entry.get("synced_msg_ids", []))
+                                if (
+                                    cleaned != entry.get("last_sent_response")
+                                    and c_hash not in synced_ids
+                                    and f"agent:{c_hash}" not in synced_ids
+                                ):
+                                    entry["last_sent_response"] = cleaned
+                                    synced_ids.add(c_hash)
+                                    synced_ids.add(f"agent:{c_hash}")
+                                    entry["synced_msg_ids"] = list(synced_ids)[-200:]
+                                    self.registry.save()
+                                    logger.info(f"Sending fallback completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
+                                    for c in chunk_markdown(cleaned, max_chunk=MAX_MESSAGE_CHUNK):
+                                        await self.whatsapp.send_message(group_jid, c)
+                                        await asyncio.sleep(0.6)
+                else:
+                    # Still actively working: refresh typing presence every 4s
+                    if now - entry.get("last_typing_sent", 0) > 4:
+                        entry["last_typing_sent"] = now
+                        asyncio.create_task(self.whatsapp.send_typing(group_jid, "composing"))
+            else:
+                # Not awaiting completion: ensure typing presence is stopped
+                if entry.get("last_typing_sent", 0) > 0:
+                    entry["last_typing_sent"] = 0
+                    asyncio.create_task(self.whatsapp.send_typing(group_jid, "paused"))
+
+            self.last_seen_status[pane_id] = status
+            self.last_seen_seq[pane_id] = seq
+
+        for fp, entry in self.registry.data.get("agents", {}).items():
+            active_pane = entry.get("active_pane_id")
+            if active_pane and active_pane not in active_pane_ids and entry.get("status") == "online":
+                entry["status"] = "offline"
+                entry["last_typing_sent"] = 0
+                self.registry.save()
+                logger.info(f"Agent '{entry.get('group_name')}' went offline.")
+                if entry.get("group_jid"):
+                    asyncio.create_task(self.whatsapp.send_typing(entry["group_jid"], "paused"))

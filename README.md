@@ -1,32 +1,82 @@
 # Shepherd: Herdr-to-WhatsApp Community Multi-Agent Coordinator
 
-Shepherd connects live AI coding agents running inside **Herdr** terminal multiplexer panes on your computer directly to dedicated WhatsApp group chats nested inside a single WhatsApp **Community** named **Shepherd**.
+Shepherd connects live AI coding agents running inside **Herdr** terminal multiplexer panes directly to dedicated WhatsApp group chats nested inside a single WhatsApp **Community** named **Shepherd**.
 
-## Architecture
+---
 
-1. **WhatsApp Community**: `Shepherd` (`120363000000000008@g.us`)
-   - Every detected agent in Herdr gets its own dedicated group chat linked to the Community.
-   - Example groups:
-     - `📁 data-pipeline (Agy)`
-     - `📁 research-lab (Codex)`
-     - `📁 research-lab (Agy)`
-     - `📁 budget-app (Codex)`
-     - `📁 example-site (Codex)`
-     - `📁 deception project (Agy)`
+## 🏛️ Architecture & Project Structure
 
+```text
+herdr-whatsapp/
+├── shepherd/
+│   ├── __init__.py           # Package root
+│   ├── config.py             # Centralized config (JIDs, endpoints, timeouts, env vars)
+│   ├── utils.py              # SHA-256 deduplication hashing & smart markdown chunking
+│   ├── registry.py           # Atomic JSON registry persistence
+│   ├── coordinator.py        # Core ShepherdCoordinator orchestration
+│   ├── clients/
+│   │   ├── __init__.py
+│   │   ├── herdr.py          # Herdr UNIX socket & CLI async client
+│   │   └── whatsapp.py       # WhatsApp Bridge async client (aiohttp pool)
+│   └── parsers/
+│       ├── __init__.py
+│       ├── history.py        # Antigravity (Agy) & Codex transcript/rollout parser
+│       └── terminal.py       # ANSI stripper, thought filter, prompt extractor & idle detector
+├── tests/                    # Automated test suite
+│   ├── __init__.py
+│   ├── test_utils.py
+│   ├── test_parsers.py
+│   └── test_registry.py
+├── shepherd_daemon.py        # Entrypoint runner script for systemd
+└── shepherd_registry.json    # Agent-to-Group persistent mappings
+```
+
+---
+
+## ⚡ Features
+
+1. **WhatsApp Community Integration**:
+   - Automatically provisions and maps dedicated WhatsApp group chats inside the `Shepherd` Community (`120363000000000008@g.us`).
 2. **Persistent Fingerprinting & Resumption**:
-   - Agents are fingerprinted by their underlying persistent `Session ID` (or workspace path + tab ID).
-   - If an agent is killed and resumed with history (e.g. `codex resume`, `hermes -c`), Shepherd recognizes the fingerprint and automatically reconnects to the **same original chat**.
-
+   - Recognizes agent sessions across restarts (`agy`, `codex resume`, `hermes`) and reconnects to the same existing chat.
+   - Pre-seeds known messages to prevent history replay when restarting sessions.
 3. **Bi-Directional Messaging**:
-   - **Phone → Herdr**: Anything you type in a group routes directly to that agent's pane via `herdr agent prompt`.
-   - **Herdr → Phone**:
-     - Desktop prompts typed by you on your computer appear prefixed with `[PROMPT]`.
-     - Agent questions and approval dialogs (`blocked` state) trigger an approval notification in WhatsApp.
-     - Completed turns (`done` state) send the summary/output to WhatsApp.
+   - **Phone → Herdr**: Routes messages directly to agent panes via `herdr agent prompt`.
+   - **Herdr → Phone**: Senders, responses, approval dialogs (`blocked`), and desktop prompts (`[PROMPT]`).
+4. **Smart Markdown Chunker**:
+   - Breaks long messages (>3800 chars) along paragraph and code fence boundaries without breaking syntax.
+5. **Atomic Registry Persistence**:
+   - Atomic temporary file swap (`.tmp` + `os.replace`) prevents JSON corruption upon unexpected reboots.
+6. **WhatsApp Slash Commands**:
+   - `/stop` or `/cancel`: Interrumpe la acción actual del agente (`Ctrl+C`).
+   - `/status`: Muestra el estado del agente, pane, sesión y ruta de trabajo.
+   - `/list` or `/agents`: Lista todos los agentes activos en Herdr.
+   - `/ping`: Verifica conectividad con el daemon.
+   - `/help`: Muestra la guía de comandos.
 
-## Services
+---
 
-- **Daemon**: `shepherd_daemon.py`
-- **Systemd User Service**: `systemctl --user status shepherd.service`
-- **Registry**: `shepherd_registry.json`
+## 🧪 Testing
+
+Run the automated test suite with:
+
+```bash
+python3 -m unittest discover tests
+```
+
+---
+
+## 🔧 Service Management
+
+The daemon runs continuously as a user systemd service:
+
+```bash
+# Check service status
+systemctl --user status shepherd.service
+
+# Restart service
+systemctl --user restart shepherd.service
+
+# View live logs
+journalctl --user -u shepherd.service -f
+```
