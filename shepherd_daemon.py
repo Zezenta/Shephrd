@@ -55,10 +55,16 @@ async def init_app():
 async def main():
     logger.info("Starting Shepherd Coordinator...")
 
-    registered = await coordinator.whatsapp.register_webhook(WEBHOOK_URL)
-    logger.info(f"Registered webhook with WhatsApp Bridge: {registered}")
+    try:
+        registered = await coordinator.whatsapp.register_webhook(WEBHOOK_URL)
+        logger.info(f"Registered webhook with WhatsApp Bridge: {registered}")
+    except Exception as e:
+        logger.warning(f"Initial webhook registration failed: {e}")
 
-    await coordinator.sync_agents()
+    try:
+        await coordinator.sync_agents()
+    except Exception as e:
+        logger.warning(f"Initial sync_agents failed: {e}")
 
     app = await init_app()
     runner = web.AppRunner(app)
@@ -67,8 +73,18 @@ async def main():
     await site.start()
     logger.info(f"Shepherd Webhook listening on http://127.0.0.1:{WEBHOOK_PORT}/webhook")
 
-    await background_sync_loop()
+    try:
+        await background_sync_loop()
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        logger.info("Shutting down Shepherd daemon...")
+    finally:
+        logger.info("Cleaning up runner and client connections...")
+        await runner.cleanup()
+        await coordinator.whatsapp.close()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        pass
