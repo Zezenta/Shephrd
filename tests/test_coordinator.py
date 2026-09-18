@@ -1,0 +1,38 @@
+import unittest
+from shepherd.coordinator import ShepherdCoordinator
+
+
+class TestCoordinatorCommands(unittest.TestCase):
+    def test_parse_command_slash(self):
+        cmd, args = ShepherdCoordinator.parse_command("/stop")
+        self.assertEqual(cmd, "stop")
+        self.assertEqual(args, [])
+
+        cmd, args = ShepherdCoordinator.parse_command("/history 10")
+        self.assertEqual(cmd, "history")
+        self.assertEqual(args, ["10"])
+
+    def test_parse_command_dash_and_exclamation(self):
+        cmd, args = ShepherdCoordinator.parse_command("-quit")
+        self.assertEqual(cmd, "quit")
+        self.assertEqual(args, [])
+
+        cmd, args = ShepherdCoordinator.parse_command("!clear")
+        self.assertEqual(cmd, "clear")
+        self.assertEqual(args, [])
+
+    def test_parse_command_bare_words(self):
+        self.assertEqual(ShepherdCoordinator.parse_command("status"), ("status", []))
+        self.assertEqual(ShepherdCoordinator.parse_command("ping"), ("ping", []))
+        self.assertEqual(ShepherdCoordinator.parse_command("help"), ("help", []))
+        self.assertEqual(ShepherdCoordinator.parse_command("clear"), ("clear", []))
+        self.assertEqual(ShepherdCoordinator.parse_command("stop"), ("stop", []))
+
+    def test_parse_command_not_command(self):
+        self.assertIsNone(ShepherdCoordinator.parse_command("Can you fix this bug?"))
+        self.assertIsNone(ShepherdCoordinator.parse_command("Please run pytest on tests"))
+        self.assertIsNone(ShepherdCoordinator.parse_command(""))
+
+
+if __name__ == "__main__":
+    unittest.main()

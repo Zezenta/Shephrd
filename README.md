@@ -24,9 +24,11 @@ herdr-whatsapp/
 │       └── terminal.py       # ANSI stripper, thought filter, prompt extractor & idle detector
 ├── tests/                    # Automated test suite
 │   ├── __init__.py
-│   ├── test_utils.py
+│   ├── test_coordinator.py
+│   ├── test_herdr_client.py
 │   ├── test_parsers.py
-│   └── test_registry.py
+│   ├── test_registry.py
+│   └── test_utils.py
 ├── shepherd_daemon.py        # Entrypoint runner script for systemd
 └── shepherd_registry.json    # Agent-to-Group persistent mappings
 ```
@@ -47,10 +49,14 @@ herdr-whatsapp/
    - Breaks long messages (>3800 chars) along paragraph and code fence boundaries without breaking syntax.
 5. **Atomic Registry Persistence**:
    - Atomic temporary file swap (`.tmp` + `os.replace`) prevents JSON corruption upon unexpected reboots.
-6. **WhatsApp Slash Commands**:
-   - `/stop` or `/cancel`: Interrumpe la acción actual del agente (`Ctrl+C`).
-   - `/status`: Muestra el estado del agente, pane, sesión y ruta de trabajo.
-   - `/list` or `/agents`: Lista todos los agentes activos en Herdr.
+6. **WhatsApp Commands & Multi-Prefix Controls**:
+   - Supports `/`, `-`, `!` prefixes and direct keyword commands.
+   - `/stop`, `/quit`, `/exit` o `/cancel`: Interrumpe la acción actual del agente (`Ctrl+C`).
+   - `/clear` o `/reset`: Limpia el estado de escritura y banderas en espera.
+   - `/status`: Muestra el estado del agente, pane, sesión, mensajes sincronizados y ruta.
+   - `/history [N]`: Muestra los últimos N mensajes de la sesión directamente en WhatsApp.
+   - `/keys <tecla>` o `/ctrl <letra>`: Envía teclas de control (`C-c`, `Enter`) al terminal.
+   - `/list` o `/agents`: Lista todos los agentes activos en Herdr.
    - `/ping`: Verifica conectividad con el daemon.
    - `/help`: Muestra la guía de comandos.
 

@@ -334,6 +334,29 @@ class ShepherdCoordinator:
                 else:
                     logger.error(f"Failed to create community group for {group_title}")
 
+    @staticmethod
+    def parse_command(body: str) -> tuple[str, list[str]] | None:
+        """Parses slash, dash, exclamation, or keyword commands from message text."""
+        text = body.strip()
+        if not text:
+            return None
+
+        # Prefixed commands: /cmd, -cmd, !cmd
+        if text.startswith(("/", "-", "!")):
+            parts = text[1:].strip().split()
+            if parts:
+                return parts[0].lower(), parts[1:]
+            return None
+
+        # Bare keyword commands (single word or simple command)
+        parts = text.split()
+        if parts:
+            cmd = parts[0].lower()
+            if cmd in {"stop", "cancel", "interrupt", "quit", "exit", "clear", "reset", "status", "list", "agents", "ping", "help", "history"}:
+                return cmd, parts[1:]
+
+        return None
+
     async def handle_whatsapp_message(self, data: dict) -> bool:
         """Handles incoming messages sent from WhatsApp into one of the agent groups."""
         chat_id = data.get("chatId")
@@ -360,15 +383,18 @@ class ShepherdCoordinator:
 
         target_pane = entry.get("active_pane_id")
 
-        # Check for WhatsApp slash commands
-        if body.startswith("/"):
-            cmd = body.split()[0].lower()
-            if cmd in ("/stop", "/cancel", "/interrupt"):
-                logger.info(f"Received stop/interrupt command for pane {target_pane}")
+        # Check for commands (/cmd, -cmd, !cmd, or bare keyword)
+        parsed = self.parse_command(body)
+        if parsed:
+            cmd, args = parsed
+            if cmd in ("stop", "cancel", "interrupt", "quit", "exit"):
+                logger.info(f"Received stop/interrupt command '{cmd}' for pane {target_pane}")
                 if target_pane:
                     await self.herdr.send_keys_agent(target_pane, "C-c")
                 entry["wa_in_flight"] = False
                 entry["awaiting_turn_completion"] = False
+                entry["last_typing_sent"] = 0
+                self.registry.save()
                 asyncio.create_task(self.whatsapp.send_typing(chat_id, "paused"))
                 await self.whatsapp.send_message(
                     chat_id,
@@ -376,25 +402,81 @@ class ShepherdCoordinator:
                 )
                 return True
 
-            elif cmd == "/status":
+            elif cmd in ("clear", "reset"):
+                logger.info(f"Received clear/reset command for pane {target_pane}")
+                entry["wa_in_flight"] = False
+                entry["awaiting_turn_completion"] = False
+                entry["last_typing_sent"] = 0
+                self.registry.save()
+                asyncio.create_task(self.whatsapp.send_typing(chat_id, "paused"))
+                await self.whatsapp.send_message(
+                    chat_id,
+                    f"🧹 *[Shepherd]* State reset for pane `{target_pane}`. In-flight flags and typing status cleared."
+                )
+                return True
+
+            elif cmd == "history":
+                limit = 5
+                if args and args[0].isdigit():
+                    limit = max(1, min(int(args[0]), 20))
+
+                logger.info(f"Received history command (limit={limit}) for pane {target_pane}")
+                agent_kind = entry.get("agent_kind")
+                session_id = entry.get("session_id")
+                history = await fetch_recent_history(
+                    self.herdr, agent_kind, session_id, target_pane, extract_latest_response, limit=limit
+                )
+                if not history:
+                    await self.whatsapp.send_message(chat_id, "📜 *[Shepherd]* No recent history found for this session.")
+                else:
+                    lines = [f"📜 *[Recent History ({len(history)} messages)]*"]
+                    for msg in history:
+                        role_tag = "👤 *User*" if msg.get("role") == "user" else "🤖 *Agent*"
+                        content = msg.get("text", "").strip()
+                        if len(content) > 300:
+                            content = content[:300] + "..."
+                        lines.append(f"\n{role_tag}:\n{content}")
+                    await self.whatsapp.send_message(chat_id, "\n".join(lines))
+                return True
+
+            elif cmd in ("keys", "key", "ctrl", "raw"):
+                if not args:
+                    await self.whatsapp.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/keys <key>` (e.g. `/keys C-c` or `/ctrl c`)")
+                    return True
+                keys_to_send = " ".join(args)
+                if cmd == "ctrl" and len(args) == 1 and len(args[0]) == 1:
+                    keys_to_send = f"C-{args[0]}"
+                if target_pane:
+                    await self.herdr.send_keys_agent(target_pane, keys_to_send)
+                    await self.whatsapp.send_message(
+                        chat_id,
+                        f"⌨️ *[Shepherd]* Sent key(s) `{keys_to_send}` to agent pane `{target_pane}`."
+                    )
+                return True
+
+            elif cmd == "status":
                 ws_name = entry.get("workspace") or "unknown"
                 agent_kind = entry.get("agent_kind") or "agent"
                 status = entry.get("status") or "unknown"
                 sess_id = entry.get("session_id") or "N/A"
                 cwd = entry.get("cwd") or "N/A"
+                in_flight = "Yes" if entry.get("wa_in_flight") or entry.get("awaiting_turn_completion") else "No"
+                synced_count = len(entry.get("synced_msg_ids", []))
                 msg = (
                     f"📊 *[Shepherd Status]*\n"
                     f"• *Workspace:* {ws_name}\n"
                     f"• *Agent:* {agent_kind}\n"
                     f"• *Pane:* `{target_pane}`\n"
                     f"• *Status:* {status}\n"
+                    f"• *In-Flight / Busy:* {in_flight}\n"
+                    f"• *Synced Msgs:* {synced_count}\n"
                     f"• *Session:* `{sess_id}`\n"
                     f"• *Path:* `{cwd}`"
                 )
                 await self.whatsapp.send_message(chat_id, msg)
                 return True
 
-            elif cmd in ("/list", "/agents"):
+            elif cmd in ("list", "agents"):
                 agents = await self.herdr.list_agents()
                 if not agents:
                     await self.whatsapp.send_message(chat_id, "📋 *[Shepherd]* No active Herdr agents detected.")
@@ -409,18 +491,22 @@ class ShepherdCoordinator:
                     await self.whatsapp.send_message(chat_id, "\n".join(lines))
                 return True
 
-            elif cmd == "/ping":
+            elif cmd == "ping":
                 await self.whatsapp.send_message(chat_id, "🏓 *[Shepherd]* Pong! Daemon & bridge connection alive.")
                 return True
 
-            elif cmd == "/help":
+            elif cmd == "help":
                 msg = (
                     f"ℹ️ *[Shepherd Commands]*\n\n"
-                    f"• `/stop` o `/cancel`: Interrumpe la acción actual del agente (Ctrl+C).\n"
+                    f"• `/stop` o `/quit`: Interrumpe la acción actual del agente (Ctrl+C).\n"
+                    f"• `/clear`: Limpia el estado de escritura y banderas en espera.\n"
                     f"• `/status`: Muestra el estado del agente, pane y sesión.\n"
+                    f"• `/history [N]`: Muestra los últimos N mensajes de la sesión.\n"
+                    f"• `/keys <tecla>` o `/ctrl <letra>`: Envía teclas de control al terminal.\n"
                     f"• `/list`: Lista todos los agentes y panes activos en Herdr.\n"
                     f"• `/ping`: Verifica conectividad con el daemon.\n"
                     f"• `/help`: Muestra este mensaje de ayuda.\n\n"
+                    f"_(También puedes usar prefijos como `-stop`, `!stop` o palabras directas como `stop`, `quit`, `status`)_\n\n"
                     f"Cualquier otro mensaje se enviará directamente como prompt al agente."
                 )
                 await self.whatsapp.send_message(chat_id, msg)
