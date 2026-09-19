@@ -55,6 +55,9 @@ herdr-whatsapp/
    - `/clear` o `/reset`: Limpia el estado de escritura y banderas en espera.
    - `/status`: Muestra el estado del agente, pane, sesión, mensajes sincronizados y ruta.
    - `/history [N]`: Muestra los últimos N mensajes de la sesión directamente en WhatsApp.
+   - `/git` o `/diff`: Consulta el estado de git (`git status -s` o `git diff --stat`) en el workspace.
+   - `/read <archivo>` o `/cat <archivo>`: Lee las primeras líneas de un archivo del workspace.
+   - `/cwd`: Muestra la ruta de trabajo actual del agente.
    - `/keys <tecla>` o `/ctrl <letra>`: Envía teclas de control (`C-c`, `Enter`) al terminal.
    - `/list` o `/agents`: Lista todos los agentes activos en Herdr.
    - `/ping`: Verifica conectividad con el daemon.

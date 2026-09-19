@@ -28,6 +28,13 @@ class TestCoordinatorCommands(unittest.TestCase):
         self.assertEqual(ShepherdCoordinator.parse_command("clear"), ("clear", []))
         self.assertEqual(ShepherdCoordinator.parse_command("stop"), ("stop", []))
 
+    def test_parse_command_developer_tools(self):
+        self.assertEqual(ShepherdCoordinator.parse_command("/git"), ("git", []))
+        self.assertEqual(ShepherdCoordinator.parse_command("/diff"), ("diff", []))
+        self.assertEqual(ShepherdCoordinator.parse_command("-read README.md"), ("read", ["README.md"]))
+        self.assertEqual(ShepherdCoordinator.parse_command("!cat shepherd/config.py"), ("cat", ["shepherd/config.py"]))
+        self.assertEqual(ShepherdCoordinator.parse_command("cwd"), ("cwd", []))
+
     def test_parse_command_not_command(self):
         self.assertIsNone(ShepherdCoordinator.parse_command("Can you fix this bug?"))
         self.assertIsNone(ShepherdCoordinator.parse_command("Please run pytest on tests"))

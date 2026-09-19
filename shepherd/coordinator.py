@@ -352,7 +352,11 @@ class ShepherdCoordinator:
         parts = text.split()
         if parts:
             cmd = parts[0].lower()
-            if cmd in {"stop", "cancel", "interrupt", "quit", "exit", "clear", "reset", "status", "list", "agents", "ping", "help", "history"}:
+            if cmd in {
+                "stop", "cancel", "interrupt", "quit", "exit",
+                "clear", "reset", "status", "list", "agents",
+                "ping", "help", "history", "git", "diff", "read", "cat", "cwd"
+            }:
                 return cmd, parts[1:]
 
         return None
@@ -491,6 +495,81 @@ class ShepherdCoordinator:
                     await self.whatsapp.send_message(chat_id, "\n".join(lines))
                 return True
 
+            elif cmd in ("git", "diff"):
+                cwd = entry.get("cwd") or os.getcwd()
+                if not os.path.exists(cwd):
+                    await self.whatsapp.send_message(chat_id, f"⚠️ *[Shepherd]* Working directory `{cwd}` does not exist.")
+                    return True
+
+                subcmd = ["status", "-s"]
+                if cmd == "diff" or (args and args[0] == "diff"):
+                    subcmd = ["diff", "--stat"]
+
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        "git", *subcmd,
+                        cwd=cwd,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    stdout, stderr = await proc.communicate()
+                    out = stdout.decode("utf-8", errors="replace").strip()
+                    err = stderr.decode("utf-8", errors="replace").strip()
+
+                    if proc.returncode != 0:
+                        await self.whatsapp.send_message(chat_id, f"⚠️ *[Git Error]*\n`{err or 'Failed to run git'}`")
+                    elif not out:
+                        await self.whatsapp.send_message(chat_id, f"🌿 *[Git]* Working tree is clean (no uncommitted changes).")
+                    else:
+                        title = "📊 *[Git Diff Summary]*" if "diff" in subcmd else "🌿 *[Git Status]*"
+                        await self.whatsapp.send_message(chat_id, f"{title}\n```\n{out[:2500]}\n```")
+                except Exception as e:
+                    await self.whatsapp.send_message(chat_id, f"⚠️ *[Git Error]*: {e}")
+                return True
+
+            elif cmd in ("read", "cat"):
+                if not args:
+                    await self.whatsapp.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/read <filename>` (e.g. `/read README.md`)")
+                    return True
+
+                cwd = entry.get("cwd") or os.getcwd()
+                rel_path = " ".join(args).strip()
+                if os.path.isabs(rel_path):
+                    target_path = os.path.realpath(rel_path)
+                else:
+                    target_path = os.path.realpath(os.path.join(cwd, rel_path))
+
+                if not os.path.exists(target_path):
+                    await self.whatsapp.send_message(chat_id, f"❌ *[Shepherd]* File not found: `{rel_path}`")
+                    return True
+
+                if os.path.isdir(target_path):
+                    entries = os.listdir(target_path)[:30]
+                    dir_list = "\n".join(f"• {e}/" if os.path.isdir(os.path.join(target_path, e)) else f"• {e}" for e in entries)
+                    await self.whatsapp.send_message(chat_id, f"📁 *[Directory Contents ({rel_path})]*\n{dir_list}")
+                    return True
+
+                try:
+                    with open(target_path, "r", encoding="utf-8", errors="replace") as f:
+                        lines = [f.readline() for _ in range(60)]
+                        content = "".join(lines).strip()
+                        if not content:
+                            content = "_(File is empty)_"
+                        elif len(content) > 3000:
+                            content = content[:3000] + "\n... (truncated)"
+                    ext = os.path.splitext(target_path)[1].lstrip(".") or ""
+                    msg = f"📄 *[{os.path.basename(target_path)}]*\n```{ext}\n{content}\n```"
+                    await self.whatsapp.send_message(chat_id, msg)
+                except Exception as e:
+                    await self.whatsapp.send_message(chat_id, f"⚠️ *[File Read Error]*: {e}")
+                return True
+
+            elif cmd == "cwd":
+                cwd = entry.get("cwd") or "N/A"
+                ws = entry.get("workspace") or "N/A"
+                await self.whatsapp.send_message(chat_id, f"📁 *[Workspace Directory]*\n• *Name:* {ws}\n• *Path:* `{cwd}`")
+                return True
+
             elif cmd == "ping":
                 await self.whatsapp.send_message(chat_id, "🏓 *[Shepherd]* Pong! Daemon & bridge connection alive.")
                 return True
@@ -502,11 +581,14 @@ class ShepherdCoordinator:
                     f"• `/clear`: Limpia el estado de escritura y banderas en espera.\n"
                     f"• `/status`: Muestra el estado del agente, pane y sesión.\n"
                     f"• `/history [N]`: Muestra los últimos N mensajes de la sesión.\n"
+                    f"• `/git` o `/diff`: Muestra el status o diff de git en el workspace.\n"
+                    f"• `/read <archivo>`: Lee las primeras líneas de un archivo del workspace.\n"
+                    f"• `/cwd`: Muestra la ruta actual del workspace del agente.\n"
                     f"• `/keys <tecla>` o `/ctrl <letra>`: Envía teclas de control al terminal.\n"
                     f"• `/list`: Lista todos los agentes y panes activos en Herdr.\n"
                     f"• `/ping`: Verifica conectividad con el daemon.\n"
                     f"• `/help`: Muestra este mensaje de ayuda.\n\n"
-                    f"_(También puedes usar prefijos como `-stop`, `!stop` o palabras directas como `stop`, `quit`, `status`)_\n\n"
+                    f"_(También puedes usar prefijos como `-git`, `!read`, `-stop` o palabras directas como `status`, `git`, `clear`)_\n\n"
                     f"Cualquier otro mensaje se enviará directamente como prompt al agente."
                 )
                 await self.whatsapp.send_message(chat_id, msg)
