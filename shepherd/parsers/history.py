@@ -13,6 +13,28 @@ from shepherd.utils import norm_hash
 logger = logging.getLogger("shepherd.parsers.history")
 
 
+def sanitize_user_input(content: str) -> str:
+    """Extracts clean user prompt text from complex agent envelope XML/markup."""
+    if not content or not isinstance(content, str):
+        return ""
+    # 1. Match <USER_REQUEST>...</USER_REQUEST>
+    m = re.search(r"<USER_REQUEST>(.*?)</USER_REQUEST>", content, re.DOTALL)
+    if m:
+        text = m.group(1).strip()
+    else:
+        # Strip system context and tag wrappers
+        text = re.sub(
+            r"<(?:CONTEXT_SUMMARY|system_reminder|task|context|instructions|user_instructions|system_instructions|rules)[^>]*>.*?</(?:CONTEXT_SUMMARY|system_reminder|task|context|instructions|user_instructions|system_instructions|rules)>",
+            "",
+            content,
+            flags=re.DOTALL,
+        )
+        text = re.sub(r"<[^>]+>", "", text).strip()
+        if not text:
+            text = content.strip()
+    return text.strip()
+
+
 def get_agy_history(session_id: str, limit: int = 10) -> list[dict]:
     """Retrieves recent conversation history from an Antigravity CLI transcript."""
     transcript_path = os.path.expanduser(
@@ -51,13 +73,7 @@ def get_agy_history(session_id: str, limit: int = 10) -> list[dict]:
 
                 if source == "USER_EXPLICIT" and msg_type == "USER_INPUT":
                     content = data.get("content", "")
-                    m = re.search(r"<USER_REQUEST>(.*?)</USER_REQUEST>", content, re.DOTALL)
-                    if m:
-                        text = m.group(1).strip()
-                    else:
-                        text = re.sub(r"<[^>]+>.*?</[^>]+>", "", content, flags=re.DOTALL).strip()
-                        if not text:
-                            text = content.strip()
+                    text = sanitize_user_input(content)
                     if text:
                         messages.append({
                             "id": f"agy:{session_id}:step_{step_idx}",
@@ -145,6 +161,51 @@ def get_codex_history(session_id: str, limit: int = 10) -> list[dict]:
     return list(messages)
 
 
+def get_hermes_history(session_id: str, limit: int = 10) -> list[dict]:
+    """Retrieves recent conversation history from Hermes agent session or logs."""
+    history_file = os.path.expanduser(f"~/.hermes/sessions/{session_id}.json")
+    if not os.path.exists(history_file):
+        # Fallback to main session registry if present
+        sessions_meta = os.path.expanduser("~/.hermes/sessions/sessions.json")
+        if not os.path.exists(sessions_meta):
+            return []
+
+    messages = deque(maxlen=limit)
+    try:
+        if os.path.exists(history_file):
+            with open(history_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                items = data.get("messages", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+                for idx, msg in enumerate(items):
+                    role = msg.get("role")
+                    content = msg.get("content", "")
+                    if isinstance(content, list):
+                        text = " ".join(c.get("text", "") for c in content if isinstance(c, dict)).strip()
+                    else:
+                        text = str(content).strip()
+                    if not text:
+                        continue
+                    if role in ("user", "human"):
+                        clean_text = sanitize_user_input(text)
+                        messages.append({
+                            "id": f"hermes:{session_id}:msg_{idx}",
+                            "role": "user",
+                            "text": clean_text,
+                            "hash": norm_hash(clean_text),
+                        })
+                    elif role in ("assistant", "agent"):
+                        messages.append({
+                            "id": f"hermes:{session_id}:msg_{idx}",
+                            "role": "agent",
+                            "text": text,
+                            "hash": norm_hash(text),
+                        })
+    except Exception as e:
+        logger.error(f"Failed to read hermes session {session_id}: {e}")
+
+    return list(messages)
+
+
 async def fetch_recent_history(
     herdr_client,
     agent_kind: str,
@@ -160,6 +221,10 @@ async def fetch_recent_history(
             return h
     elif agent_kind == "codex" and session_id:
         h = get_codex_history(session_id, limit=limit)
+        if h:
+            return h
+    elif agent_kind == "hermes" and session_id:
+        h = get_hermes_history(session_id, limit=limit)
         if h:
             return h
 

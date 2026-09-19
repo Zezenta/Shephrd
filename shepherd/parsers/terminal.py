@@ -49,8 +49,19 @@ def extract_question_dialog(raw_output: str) -> str:
     return "\n".join(lines[-8:]) if lines else "Agent is waiting for input."
 
 
+def strip_terminal_escapes(text: str) -> str:
+    """Strips OSC 8 hyperlinks and residual ANSI escape control codes."""
+    # Strip OSC 8 hyperlinks: \x1b]8;;url\x1b\ ... \x1b]8;;\x1b\
+    text = re.sub(r"\x1b\]8;;[^\x1b]*\x1b\\", "", text)
+    text = re.sub(r"\x1b\]8;;\x1b\\", "", text)
+    # Strip CSI escape sequences
+    text = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", text)
+    return text
+
+
 def extract_latest_response(raw_output: str) -> str:
     """Extracts the agent response summary from completion output, skipping intermediate steps/thoughts."""
+    raw_output = strip_terminal_escapes(raw_output)
     lines = raw_output.splitlines()
     clean_lines = []
     in_prompt = False

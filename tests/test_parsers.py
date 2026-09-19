@@ -62,6 +62,22 @@ class TestParsers(unittest.TestCase):
         self.assertNotIn("Bash(ls -la)", cleaned)
         self.assertNotIn("? for shortcuts", cleaned)
 
+    def test_strip_terminal_escapes_osc8(self):
+        from shepherd.parsers.terminal import strip_terminal_escapes
+        text_with_hyperlink = "Check this out: \x1b]8;;https://example.com\x1b\\Example Link\x1b]8;;\x1b\\ in terminal"
+        cleaned = strip_terminal_escapes(text_with_hyperlink)
+        self.assertEqual(cleaned, "Check this out: Example Link in terminal")
+
+    def test_sanitize_user_input_xml_envelopes(self):
+        from shepherd.parsers.history import sanitize_user_input
+        wrapped = "<system_reminder>some hidden instruction</system_reminder><USER_REQUEST>Fix the bug in main.py</USER_REQUEST>"
+        clean = sanitize_user_input(wrapped)
+        self.assertEqual(clean, "Fix the bug in main.py")
+
+        wrapped2 = "<CONTEXT_SUMMARY>Long summary of prior context</CONTEXT_SUMMARY>\nExplain how async works"
+        clean2 = sanitize_user_input(wrapped2)
+        self.assertEqual(clean2, "Explain how async works")
+
 
 if __name__ == "__main__":
     unittest.main()
