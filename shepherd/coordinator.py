@@ -46,6 +46,26 @@ class ShepherdCoordinator:
         self.last_seen_output = {}  # pane_id -> text
         self.last_seen_status = {}  # pane_id -> status
         self.last_seen_seq = {}     # pane_id -> seq
+        self.start_time = time.time()
+        self.messages_forwarded = 0
+        self.commands_executed = 0
+
+    def get_metrics(self) -> dict:
+        """Returns runtime coordinator metrics and health status."""
+        now = time.time()
+        uptime = now - self.start_time
+        agents = self.registry.data.get("agents", {})
+        online_count = sum(1 for a in agents.values() if a.get("status") == "online")
+        return {
+            "status": "healthy",
+            "uptime_seconds": round(uptime, 2),
+            "uptime_human": f"{int(uptime // 3600)}h {int((uptime % 3600) // 60)}m {int(uptime % 60)}s",
+            "total_registered_agents": len(agents),
+            "online_agents": online_count,
+            "offline_agents": len(agents) - online_count,
+            "messages_forwarded": self.messages_forwarded,
+            "commands_executed": self.commands_executed,
+        }
 
     def compute_fingerprint(self, agent_dict: dict, workspace_dict: dict = None) -> str:
         """Computes a stable fingerprint for an agent."""
@@ -355,7 +375,8 @@ class ShepherdCoordinator:
             if cmd in {
                 "stop", "cancel", "interrupt", "quit", "exit",
                 "clear", "reset", "status", "list", "agents",
-                "ping", "help", "history", "git", "diff", "read", "cat", "cwd"
+                "ping", "help", "history", "git", "diff", "read", "cat", "cwd",
+                "prune", "metrics"
             }:
                 return cmd, parts[1:]
 
@@ -391,6 +412,7 @@ class ShepherdCoordinator:
         parsed = self.parse_command(body)
         if parsed:
             cmd, args = parsed
+            self.commands_executed += 1
             if cmd in ("stop", "cancel", "interrupt", "quit", "exit"):
                 logger.info(f"Received stop/interrupt command '{cmd}' for pane {target_pane}")
                 if target_pane:
@@ -570,6 +592,33 @@ class ShepherdCoordinator:
                 await self.whatsapp.send_message(chat_id, f"📁 *[Workspace Directory]*\n• *Name:* {ws}\n• *Path:* `{cwd}`")
                 return True
 
+            elif cmd == "prune":
+                hours = 72.0
+                if args:
+                    try:
+                        hours = max(1.0, float(args[0]))
+                    except ValueError:
+                        pass
+                pruned = self.registry.prune_stale_agents(max_offline_hours=hours)
+                await self.whatsapp.send_message(
+                    chat_id,
+                    f"🧹 *[Shepherd Prune]* Removed {pruned} stale offline agent session(s) (inactive > {hours:.1f}h)."
+                )
+                return True
+
+            elif cmd == "metrics":
+                m = self.get_metrics()
+                msg = (
+                    f"📈 *[Shepherd Metrics]*\n"
+                    f"• *Status:* {m['status']}\n"
+                    f"• *Uptime:* {m['uptime_human']}\n"
+                    f"• *Agents:* {m['online_agents']} online / {m['offline_agents']} offline ({m['total_registered_agents']} total)\n"
+                    f"• *Commands Executed:* {m['commands_executed']}\n"
+                    f"• *Messages Forwarded:* {m['messages_forwarded']}"
+                )
+                await self.whatsapp.send_message(chat_id, msg)
+                return True
+
             elif cmd == "ping":
                 await self.whatsapp.send_message(chat_id, "🏓 *[Shepherd]* Pong! Daemon & bridge connection alive.")
                 return True
@@ -584,6 +633,8 @@ class ShepherdCoordinator:
                     f"• `/git` o `/diff`: Muestra el status o diff de git en el workspace.\n"
                     f"• `/read <archivo>`: Lee las primeras líneas de un archivo del workspace.\n"
                     f"• `/cwd`: Muestra la ruta actual del workspace del agente.\n"
+                    f"• `/prune [horas]`: Limpia sesiones inactivas antiguas del registro.\n"
+                    f"• `/metrics`: Muestra estadísticas de uptime y mensajes.\n"
                     f"• `/keys <tecla>` o `/ctrl <letra>`: Envía teclas de control al terminal.\n"
                     f"• `/list`: Lista todos los agentes y panes activos en Herdr.\n"
                     f"• `/ping`: Verifica conectividad con el daemon.\n"
@@ -597,6 +648,7 @@ class ShepherdCoordinator:
         logger.info(f"Routing WhatsApp message from '{chat_id}' to pane '{target_pane}': {body}")
 
         clean_body = body.strip()
+        self.messages_forwarded += 1
         entry["wa_in_flight"] = True
         entry["awaiting_turn_completion"] = True
         entry["turn_started_at"] = time.time()

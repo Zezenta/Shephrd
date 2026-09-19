@@ -36,6 +36,25 @@ class TestRegistry(unittest.TestCase):
         self.assertEqual(fp, "agy:test-ws:t1")
         self.assertEqual(matched["workspace"], "test-ws")
 
+    def test_prune_stale_agents(self):
+        import time
+        reg = ShepherdRegistry(self.filepath)
+        now = time.time()
+        # Active agent
+        reg.register_agent("agy:active:t1", {"status": "online", "last_active_at": now})
+        # Recent offline agent (1 hour ago)
+        reg.register_agent("agy:recent_off:t1", {"status": "offline", "last_active_at": now - 3600})
+        # Old offline agent (100 hours ago)
+        reg.register_agent("agy:old_off:t1", {"status": "offline", "last_active_at": now - (100 * 3600)})
+
+        pruned = reg.prune_stale_agents(max_offline_hours=72)
+        self.assertEqual(pruned, 1)
+
+        reg2 = ShepherdRegistry(self.filepath)
+        self.assertIn("agy:active:t1", reg2.data["agents"])
+        self.assertIn("agy:recent_off:t1", reg2.data["agents"])
+        self.assertNotIn("agy:old_off:t1", reg2.data["agents"])
+
 
 if __name__ == "__main__":
     unittest.main()

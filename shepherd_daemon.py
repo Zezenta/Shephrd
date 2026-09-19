@@ -36,6 +36,19 @@ async def webhook_handler(request: web.Request) -> web.Response:
         return web.json_response({"handled": False, "error": str(e)})
 
 
+async def health_handler(request: web.Request) -> web.Response:
+    metrics = coordinator.get_metrics()
+    return web.json_response({
+        "status": "ok",
+        "uptime_seconds": metrics["uptime_seconds"],
+        "online_agents": metrics["online_agents"],
+    })
+
+
+async def metrics_handler(request: web.Request) -> web.Response:
+    return web.json_response(coordinator.get_metrics())
+
+
 async def background_sync_loop():
     while True:
         try:
@@ -49,6 +62,9 @@ async def background_sync_loop():
 async def init_app():
     app = web.Application()
     app.router.add_post("/webhook", webhook_handler)
+    app.router.add_get("/health", health_handler)
+    app.router.add_get("/metrics", metrics_handler)
+    app.router.add_get("/status", metrics_handler)
     return app
 
 

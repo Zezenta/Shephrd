@@ -53,3 +53,26 @@ class ShepherdRegistry:
             self.data["agents"] = {}
         self.data["agents"][fp] = entry
         self.save()
+
+    def prune_stale_agents(self, max_offline_hours: float = 72.0) -> int:
+        """Removes offline agents older than max_offline_hours from the registry."""
+        import time
+        now = time.time()
+        max_age_seconds = max_offline_hours * 3600
+        agents = self.data.get("agents", {})
+        stale_keys = []
+
+        for fp, entry in agents.items():
+            status = entry.get("status")
+            last_active = entry.get("last_active_at", 0)
+            if status == "offline" and (now - last_active) > max_age_seconds:
+                stale_keys.append(fp)
+
+        for fp in stale_keys:
+            del agents[fp]
+
+        if stale_keys:
+            self.save()
+            logger.info(f"Pruned {len(stale_keys)} stale offline agent(s) from registry.")
+
+        return len(stale_keys)

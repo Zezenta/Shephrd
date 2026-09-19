@@ -34,6 +34,16 @@ class TestCoordinatorCommands(unittest.TestCase):
         self.assertEqual(ShepherdCoordinator.parse_command("-read README.md"), ("read", ["README.md"]))
         self.assertEqual(ShepherdCoordinator.parse_command("!cat shepherd/config.py"), ("cat", ["shepherd/config.py"]))
         self.assertEqual(ShepherdCoordinator.parse_command("cwd"), ("cwd", []))
+        self.assertEqual(ShepherdCoordinator.parse_command("/prune 48"), ("prune", ["48"]))
+        self.assertEqual(ShepherdCoordinator.parse_command("metrics"), ("metrics", []))
+
+    def test_get_metrics(self):
+        coordinator = ShepherdCoordinator()
+        m = coordinator.get_metrics()
+        self.assertEqual(m["status"], "healthy")
+        self.assertIn("uptime_seconds", m)
+        self.assertIn("online_agents", m)
+        self.assertIn("commands_executed", m)
 
     def test_parse_command_not_command(self):
         self.assertIsNone(ShepherdCoordinator.parse_command("Can you fix this bug?"))

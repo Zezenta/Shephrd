@@ -58,10 +58,21 @@ herdr-whatsapp/
    - `/git` o `/diff`: Consulta el estado de git (`git status -s` o `git diff --stat`) en el workspace.
    - `/read <archivo>` o `/cat <archivo>`: Lee las primeras líneas de un archivo del workspace.
    - `/cwd`: Muestra la ruta de trabajo actual del agente.
+   - `/prune [horas]`: Limpia del registro sesiones inactivas offline (por defecto > 72h).
+   - `/metrics`: Muestra métricas de uptime, agentes conectados y mensajes despachados.
    - `/keys <tecla>` o `/ctrl <letra>`: Envía teclas de control (`C-c`, `Enter`) al terminal.
    - `/list` o `/agents`: Lista todos los agentes activos en Herdr.
    - `/ping`: Verifica conectividad con el daemon.
    - `/help`: Muestra la guía de comandos.
+
+---
+
+## 📡 HTTP Endpoints
+
+El daemon expone en `http://127.0.0.1:3150`:
+- `POST /webhook`: Receptor de eventos y mensajes entrantes desde WhatsApp Bridge.
+- `GET /health`: Chequeo de salud (`{"status": "ok", "uptime_seconds": ..., "online_agents": ...}`).
+- `GET /metrics` o `GET /status`: Métricas completas de runtime en formato JSON.
 
 ---
 
