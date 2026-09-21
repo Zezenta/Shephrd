@@ -42,6 +42,8 @@ class TestCoordinatorCommands(unittest.TestCase):
         self.assertEqual(ShepherdCoordinator.parse_command("!unmute"), ("unmute", []))
         self.assertEqual(ShepherdCoordinator.parse_command("/mode compact"), ("mode", ["compact"]))
         self.assertEqual(ShepherdCoordinator.parse_command("-mode full"), ("mode", ["full"]))
+        self.assertEqual(ShepherdCoordinator.parse_command("/sh pytest"), ("sh", ["pytest"]))
+        self.assertEqual(ShepherdCoordinator.parse_command("run git status"), ("run", ["git", "status"]))
 
     def test_get_metrics(self):
         coordinator = ShepherdCoordinator()

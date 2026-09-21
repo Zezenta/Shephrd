@@ -397,7 +397,8 @@ class ShepherdCoordinator:
                 "stop", "cancel", "interrupt", "quit", "exit",
                 "clear", "reset", "status", "list", "agents",
                 "ping", "help", "history", "git", "diff", "read", "cat", "cwd",
-                "prune", "metrics", "logs", "log", "mute", "unmute", "mode"
+                "prune", "metrics", "logs", "log", "mute", "unmute", "mode",
+                "sh", "run", "exec"
             }:
                 return cmd, parts[1:]
 
@@ -729,6 +730,55 @@ class ShepherdCoordinator:
                 await self.whatsapp.send_message(chat_id, "🏓 *[Shepherd]* Pong! Daemon & bridge connection alive.")
                 return True
 
+            elif cmd in ("sh", "run", "exec"):
+                if not args:
+                    await self.whatsapp.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/sh <command>` (e.g. `/sh pytest` or `/sh git log -n 3`)")
+                    return True
+
+                cmd_str = " ".join(args).strip()
+                cwd = entry.get("cwd") or os.getcwd()
+                if not os.path.exists(cwd):
+                    await self.whatsapp.send_message(chat_id, f"⚠️ *[Shepherd]* Working directory `{cwd}` does not exist.")
+                    return True
+
+                logger.info(f"Executing remote shell command in {cwd}: {cmd_str}")
+                try:
+                    proc = await asyncio.create_subprocess_shell(
+                        cmd_str,
+                        cwd=cwd,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    try:
+                        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=20.0)
+                    except asyncio.TimeoutError:
+                        proc.kill()
+                        await self.whatsapp.send_message(chat_id, f"⏱️ *[Command Timed Out]* `/sh {cmd_str}` exceeded 20s timeout.")
+                        return True
+
+                    out = stdout.decode("utf-8", errors="replace").strip()
+                    err = stderr.decode("utf-8", errors="replace").strip()
+                    code = proc.returncode
+
+                    result_lines = []
+                    if out:
+                        result_lines.append(out)
+                    if err:
+                        result_lines.append(f"[STDERR]\n{err}")
+                    if not result_lines:
+                        result_lines.append("_(Command completed with empty output)_")
+
+                    full_output = "\n".join(result_lines)
+                    if len(full_output) > 3200:
+                        full_output = full_output[:3200] + "\n... (truncated)"
+
+                    icon = "✅" if code == 0 else "❌"
+                    reply = f"{icon} *[Shell: `{cmd_str}` (exit {code})]*\n```bash\n{full_output}\n```"
+                    await self.whatsapp.send_message(chat_id, reply)
+                except Exception as e:
+                    await self.whatsapp.send_message(chat_id, f"⚠️ *[Shell Error]*: {e}")
+                return True
+
             elif cmd == "help":
                 msg = (
                     f"ℹ️ *[Shepherd Commands]*\n\n"
@@ -737,6 +787,7 @@ class ShepherdCoordinator:
                     f"• `/status`: Muestra el estado del agente, pane, modo y sesión.\n"
                     f"• `/mute` o `/unmute`: Silencia o activa las alertas automáticas del agente.\n"
                     f"• `/mode [compact|full]`: Configura el modo de notificaciones.\n"
+                    f"• `/sh <comando>`: Ejecuta un comando de shell en el workspace con timeout.\n"
                     f"• `/history [N]`: Muestra los últimos N mensajes de la sesión.\n"
                     f"• `/git` o `/diff`: Muestra el status o diff de git en el workspace.\n"
                     f"• `/read <archivo>`: Lee las primeras líneas de un archivo del workspace.\n"

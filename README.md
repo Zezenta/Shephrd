@@ -45,21 +45,29 @@ herdr-whatsapp/
 3. **Bi-Directional Messaging**:
    - **Phone → Herdr**: Routes messages directly to agent panes via `herdr agent prompt`.
    - **Herdr → Phone**: Senders, responses, approval dialogs (`blocked`), and desktop prompts (`[PROMPT]`).
-4. **Smart Markdown Chunker**:
+4. **Smart Markdown Chunker & Outbound Rate Limiter**:
    - Breaks long messages (>3800 chars) along paragraph and code fence boundaries without breaking syntax.
-5. **Atomic Registry Persistence**:
+   - Sequential lock and rate limiter (minimum 350ms spacing + exponential backoff) to eliminate flood bans.
+5. **Atomic Registry Persistence & Stale Pruning**:
    - Atomic temporary file swap (`.tmp` + `os.replace`) prevents JSON corruption upon unexpected reboots.
-6. **WhatsApp Commands & Multi-Prefix Controls**:
+   - Automatic and on-demand cleanup of stale offline sessions (`/prune`).
+6. **Proactive Bridge Heartbeat & Auto-Reconnect**:
+   - Continuous background health monitoring of the WhatsApp Bridge with automatic webhook re-registration on recovery.
+7. **WhatsApp Commands & Multi-Prefix Controls**:
    - Supports `/`, `-`, `!` prefixes and direct keyword commands.
    - `/stop`, `/quit`, `/exit` o `/cancel`: Interrumpe la acción actual del agente (`Ctrl+C`).
    - `/clear` o `/reset`: Limpia el estado de escritura y banderas en espera.
-   - `/status`: Muestra el estado del agente, pane, sesión, mensajes sincronizados y ruta.
+   - `/status`: Muestra el estado del agente, pane, modo, sesión, mensajes sincronizados y ruta.
+   - `/mute` o `/unmute`: Silencia o reactiva las transmisiones automáticas del agente.
+   - `/mode [compact|full]`: Configura modo compacto (solo respuesta final) o full (con ecos de prompt).
+   - `/sh <comando>`: Ejecuta un comando en la terminal del workspace de forma no interactiva con timeout.
    - `/history [N]`: Muestra los últimos N mensajes de la sesión directamente en WhatsApp.
    - `/git` o `/diff`: Consulta el estado de git (`git status -s` o `git diff --stat`) en el workspace.
    - `/read <archivo>` o `/cat <archivo>`: Lee las primeras líneas de un archivo del workspace.
    - `/cwd`: Muestra la ruta de trabajo actual del agente.
    - `/prune [horas]`: Limpia del registro sesiones inactivas offline (por defecto > 72h).
    - `/metrics`: Muestra métricas de uptime, agentes conectados y mensajes despachados.
+   - `/logs [N]`: Muestra las últimas N líneas del log del daemon `shepherd.service`.
    - `/keys <tecla>` o `/ctrl <letra>`: Envía teclas de control (`C-c`, `Enter`) al terminal.
    - `/list` o `/agents`: Lista todos los agentes activos en Herdr.
    - `/ping`: Verifica conectividad con el daemon.
