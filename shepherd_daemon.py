@@ -7,20 +7,45 @@ Entrypoint runner script for systemd service and manual daemon executions.
 
 import asyncio
 import logging
+import os
+from logging.handlers import RotatingFileHandler
 from aiohttp import web
 
 from shepherd.config import (
     WEBHOOK_PORT,
     WEBHOOK_URL,
     SYNC_INTERVAL_SECONDS,
+    LOG_LEVEL,
+    LOG_FILE,
 )
 from shepherd.coordinator import ShepherdCoordinator
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] [Shepherd] %(message)s",
+# Configure root logger with stream and rotating file handlers
+os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+formatter = logging.Formatter(
+    "%(asctime)s [%(levelname)s] [Shepherd] %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+
+root_logger = logging.getLogger()
+root_logger.setLevel(getattr(logging, LOG_LEVEL, logging.INFO))
+
+# Clear existing handlers if re-initialized
+root_logger.handlers.clear()
+
+stream_handler = logging.StreamHandler()
+stream_handler.setFormatter(formatter)
+root_logger.addHandler(stream_handler)
+
+try:
+    file_handler = RotatingFileHandler(
+        LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+    )
+    file_handler.setFormatter(formatter)
+    root_logger.addHandler(file_handler)
+except Exception as e:
+    print(f"Warning: Failed to initialize file logger at {LOG_FILE}: {e}")
+
 logger = logging.getLogger("shepherd")
 
 coordinator = ShepherdCoordinator()

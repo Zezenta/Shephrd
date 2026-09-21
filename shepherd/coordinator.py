@@ -16,6 +16,7 @@ from shepherd.config import (
     REGISTRY_FILE,
     TYPING_TIMEOUT_SECONDS,
     MAX_MESSAGE_CHUNK,
+    LOG_FILE,
 )
 from shepherd.registry import ShepherdRegistry
 from shepherd.clients.herdr import HerdrClient
@@ -376,7 +377,7 @@ class ShepherdCoordinator:
                 "stop", "cancel", "interrupt", "quit", "exit",
                 "clear", "reset", "status", "list", "agents",
                 "ping", "help", "history", "git", "diff", "read", "cat", "cwd",
-                "prune", "metrics"
+                "prune", "metrics", "logs", "log"
             }:
                 return cmd, parts[1:]
 
@@ -619,6 +620,46 @@ class ShepherdCoordinator:
                 await self.whatsapp.send_message(chat_id, msg)
                 return True
 
+            elif cmd in ("logs", "log"):
+                limit = 20
+                if args and args[0].isdigit():
+                    limit = max(5, min(int(args[0]), 100))
+
+                log_lines = []
+                if os.path.exists(LOG_FILE):
+                    try:
+                        with open(LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
+                            all_lines = f.readlines()
+                            log_lines = [l.rstrip() for l in all_lines[-limit:]]
+                    except Exception as e:
+                        logger.error(f"Failed to read log file {LOG_FILE}: {e}")
+
+                if not log_lines:
+                    try:
+                        proc = await asyncio.create_subprocess_exec(
+                            "journalctl", "--user", "-u", "shepherd.service", "-n", str(limit), "--no-pager",
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                        )
+                        stdout, _ = await proc.communicate()
+                        out = stdout.decode("utf-8", errors="replace").strip()
+                        if out:
+                            log_lines = out.splitlines()
+                    except Exception:
+                        pass
+
+                if not log_lines:
+                    await self.whatsapp.send_message(chat_id, "📜 *[Shepherd Logs]* No log entries available.")
+                else:
+                    joined = "\n".join(log_lines)
+                    if len(joined) > 3500:
+                        joined = joined[-3500:]
+                    await self.whatsapp.send_message(
+                        chat_id,
+                        f"📜 *[Shepherd Daemon Logs (last {len(log_lines)} lines)]*\n```\n{joined}\n```"
+                    )
+                return True
+
             elif cmd == "ping":
                 await self.whatsapp.send_message(chat_id, "🏓 *[Shepherd]* Pong! Daemon & bridge connection alive.")
                 return True
@@ -635,6 +676,7 @@ class ShepherdCoordinator:
                     f"• `/cwd`: Muestra la ruta actual del workspace del agente.\n"
                     f"• `/prune [horas]`: Limpia sesiones inactivas antiguas del registro.\n"
                     f"• `/metrics`: Muestra estadísticas de uptime y mensajes.\n"
+                    f"• `/logs [N]`: Muestra las últimas N líneas del log del daemon.\n"
                     f"• `/keys <tecla>` o `/ctrl <letra>`: Envía teclas de control al terminal.\n"
                     f"• `/list`: Lista todos los agentes y panes activos en Herdr.\n"
                     f"• `/ping`: Verifica conectividad con el daemon.\n"

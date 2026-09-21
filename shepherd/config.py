@@ -20,3 +20,6 @@ WEBHOOK_URL = os.environ.get("SHEPHERD_WEBHOOK_URL", f"http://127.0.0.1:{WEBHOOK
 MAX_MESSAGE_CHUNK = int(os.environ.get("SHEPHERD_MAX_CHUNK", 3800))
 TYPING_TIMEOUT_SECONDS = int(os.environ.get("SHEPHERD_TYPING_TIMEOUT", 180))
 SYNC_INTERVAL_SECONDS = float(os.environ.get("SHEPHERD_SYNC_INTERVAL", 2.0))
+
+LOG_LEVEL = os.environ.get("SHEPHERD_LOG_LEVEL", "INFO").upper()
+LOG_FILE = os.path.expanduser(os.environ.get("SHEPHERD_LOG_FILE", "~/.config/herdr/shepherd.log"))

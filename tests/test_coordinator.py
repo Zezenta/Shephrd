@@ -36,6 +36,8 @@ class TestCoordinatorCommands(unittest.TestCase):
         self.assertEqual(ShepherdCoordinator.parse_command("cwd"), ("cwd", []))
         self.assertEqual(ShepherdCoordinator.parse_command("/prune 48"), ("prune", ["48"]))
         self.assertEqual(ShepherdCoordinator.parse_command("metrics"), ("metrics", []))
+        self.assertEqual(ShepherdCoordinator.parse_command("/logs 50"), ("logs", ["50"]))
+        self.assertEqual(ShepherdCoordinator.parse_command("log"), ("log", []))
 
     def test_get_metrics(self):
         coordinator = ShepherdCoordinator()
