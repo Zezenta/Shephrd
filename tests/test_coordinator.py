@@ -46,6 +46,7 @@ class TestCoordinatorCommands(unittest.TestCase):
         self.assertIn("uptime_seconds", m)
         self.assertIn("online_agents", m)
         self.assertIn("commands_executed", m)
+        self.assertIn("bridge_connected", m)
 
     def test_parse_command_not_command(self):
         self.assertIsNone(ShepherdCoordinator.parse_command("Can you fix this bug?"))

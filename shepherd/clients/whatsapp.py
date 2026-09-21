@@ -80,3 +80,14 @@ class WhatsAppClient:
 
     async def get_groups(self) -> dict:
         return await self._get_json("/groups")
+
+    async def health_check(self) -> bool:
+        """Checks if the WhatsApp Bridge server is alive and responding."""
+        try:
+            res = await self._get_json("/health")
+            if res.get("success") or res.get("status") in ("ok", "healthy"):
+                return True
+            groups_res = await self._get_json("/groups")
+            return groups_res.get("success", False) or "groups" in groups_res
+        except Exception:
+            return False

@@ -17,6 +17,7 @@ from shepherd.config import (
     TYPING_TIMEOUT_SECONDS,
     MAX_MESSAGE_CHUNK,
     LOG_FILE,
+    WEBHOOK_URL,
 )
 from shepherd.registry import ShepherdRegistry
 from shepherd.clients.herdr import HerdrClient
@@ -50,6 +51,8 @@ class ShepherdCoordinator:
         self.start_time = time.time()
         self.messages_forwarded = 0
         self.commands_executed = 0
+        self.bridge_connected = True
+        self.last_bridge_check = 0
 
     def get_metrics(self) -> dict:
         """Returns runtime coordinator metrics and health status."""
@@ -58,7 +61,8 @@ class ShepherdCoordinator:
         agents = self.registry.data.get("agents", {})
         online_count = sum(1 for a in agents.values() if a.get("status") == "online")
         return {
-            "status": "healthy",
+            "status": "healthy" if self.bridge_connected else "degraded",
+            "bridge_connected": self.bridge_connected,
             "uptime_seconds": round(uptime, 2),
             "uptime_human": f"{int(uptime // 3600)}h {int((uptime % 3600) // 60)}m {int(uptime % 60)}s",
             "total_registered_agents": len(agents),
@@ -67,6 +71,21 @@ class ShepherdCoordinator:
             "messages_forwarded": self.messages_forwarded,
             "commands_executed": self.commands_executed,
         }
+
+    async def check_bridge_health(self) -> bool:
+        """Verifies WhatsApp Bridge connectivity and auto-re-registers webhook on recovery."""
+        self.last_bridge_check = time.time()
+        is_alive = await self.whatsapp.health_check()
+        if is_alive:
+            if not self.bridge_connected:
+                logger.info("WhatsApp Bridge reconnected! Re-registering webhook...")
+                await self.whatsapp.register_webhook(WEBHOOK_URL)
+                self.bridge_connected = True
+        else:
+            if self.bridge_connected:
+                logger.warning("WhatsApp Bridge is unreachable.")
+            self.bridge_connected = False
+        return self.bridge_connected
 
     def compute_fingerprint(self, agent_dict: dict, workspace_dict: dict = None) -> str:
         """Computes a stable fingerprint for an agent."""
@@ -243,6 +262,9 @@ class ShepherdCoordinator:
 
     async def sync_agents(self):
         """Discovers running Herdr agents, registers them, and provisions WhatsApp groups without duplication."""
+        if time.time() - self.last_bridge_check > 15:
+            await self.check_bridge_health()
+
         agents = await self.herdr.list_agents()
         snapshot = await self.herdr.get_snapshot()
         workspaces = {w["workspace_id"]: w for w in snapshot.get("workspaces", [])}
