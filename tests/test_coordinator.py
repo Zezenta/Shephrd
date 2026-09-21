@@ -38,6 +38,10 @@ class TestCoordinatorCommands(unittest.TestCase):
         self.assertEqual(ShepherdCoordinator.parse_command("metrics"), ("metrics", []))
         self.assertEqual(ShepherdCoordinator.parse_command("/logs 50"), ("logs", ["50"]))
         self.assertEqual(ShepherdCoordinator.parse_command("log"), ("log", []))
+        self.assertEqual(ShepherdCoordinator.parse_command("/mute"), ("mute", []))
+        self.assertEqual(ShepherdCoordinator.parse_command("!unmute"), ("unmute", []))
+        self.assertEqual(ShepherdCoordinator.parse_command("/mode compact"), ("mode", ["compact"]))
+        self.assertEqual(ShepherdCoordinator.parse_command("-mode full"), ("mode", ["full"]))
 
     def test_get_metrics(self):
         coordinator = ShepherdCoordinator()

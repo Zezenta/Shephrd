@@ -226,11 +226,15 @@ class ShepherdCoordinator:
 
             if role == "user":
                 formatted = f"[PROMPT]\n{text}"
+                should_send = not entry.get("muted") and entry.get("notification_mode") != "compact"
             else:
                 formatted = text
+                should_send = not entry.get("muted")
 
-            chunks = chunk_markdown(formatted, max_chunk=MAX_MESSAGE_CHUNK)
-            sent_ok = await self.whatsapp.send_message_chunks(group_jid, chunks, delay=0.4)
+            sent_ok = True
+            if should_send:
+                chunks = chunk_markdown(formatted, max_chunk=MAX_MESSAGE_CHUNK)
+                sent_ok = await self.whatsapp.send_message_chunks(group_jid, chunks, delay=0.4)
 
             if sent_ok:
                 if msg.get("id"):
@@ -393,7 +397,7 @@ class ShepherdCoordinator:
                 "stop", "cancel", "interrupt", "quit", "exit",
                 "clear", "reset", "status", "list", "agents",
                 "ping", "help", "history", "git", "diff", "read", "cat", "cwd",
-                "prune", "metrics", "logs", "log"
+                "prune", "metrics", "logs", "log", "mute", "unmute", "mode"
             }:
                 return cmd, parts[1:]
 
@@ -505,18 +509,63 @@ class ShepherdCoordinator:
                 cwd = entry.get("cwd") or "N/A"
                 in_flight = "Yes" if entry.get("wa_in_flight") or entry.get("awaiting_turn_completion") else "No"
                 synced_count = len(entry.get("synced_msg_ids", []))
+                muted_str = "Yes 🔕" if entry.get("muted") else "No 🔔"
+                mode_str = entry.get("notification_mode", "full")
                 msg = (
                     f"📊 *[Shepherd Status]*\n"
                     f"• *Workspace:* {ws_name}\n"
                     f"• *Agent:* {agent_kind}\n"
                     f"• *Pane:* `{target_pane}`\n"
                     f"• *Status:* {status}\n"
+                    f"• *Muted:* {muted_str}\n"
+                    f"• *Mode:* {mode_str}\n"
                     f"• *In-Flight / Busy:* {in_flight}\n"
                     f"• *Synced Msgs:* {synced_count}\n"
                     f"• *Session:* `{sess_id}`\n"
                     f"• *Path:* `{cwd}`"
                 )
                 await self.whatsapp.send_message(chat_id, msg)
+                return True
+
+            elif cmd == "mute":
+                entry["muted"] = True
+                self.registry.save()
+                await self.whatsapp.send_message(
+                    chat_id,
+                    "🔕 *[Shepherd]* Agent muted. Turn broadcasts paused. You will still receive [Approval Needed] prompts."
+                )
+                return True
+
+            elif cmd == "unmute":
+                entry["muted"] = False
+                self.registry.save()
+                await self.whatsapp.send_message(
+                    chat_id,
+                    "🔔 *[Shepherd]* Agent unmuted. Normal message broadcasts resumed."
+                )
+                return True
+
+            elif cmd == "mode":
+                current_mode = entry.get("notification_mode", "full")
+                if args and args[0].lower() in ("compact", "full"):
+                    new_mode = args[0].lower()
+                    entry["notification_mode"] = new_mode
+                    self.registry.save()
+                    if new_mode == "compact":
+                        await self.whatsapp.send_message(
+                            chat_id,
+                            "🎛️ *[Shepherd Mode]* Notification mode set to *compact* (desktop prompt echoes disabled; only final turn completions will be sent)."
+                        )
+                    else:
+                        await self.whatsapp.send_message(
+                            chat_id,
+                            "🎛️ *[Shepherd Mode]* Notification mode set to *full* (all desktop prompts and turn completions will be sent)."
+                        )
+                else:
+                    await self.whatsapp.send_message(
+                        chat_id,
+                        f"🎛️ *[Shepherd Mode]* Current mode: *{current_mode}*. Usage: `/mode compact` or `/mode full`."
+                    )
                 return True
 
             elif cmd in ("list", "agents"):
@@ -685,7 +734,9 @@ class ShepherdCoordinator:
                     f"ℹ️ *[Shepherd Commands]*\n\n"
                     f"• `/stop` o `/quit`: Interrumpe la acción actual del agente (Ctrl+C).\n"
                     f"• `/clear`: Limpia el estado de escritura y banderas en espera.\n"
-                    f"• `/status`: Muestra el estado del agente, pane y sesión.\n"
+                    f"• `/status`: Muestra el estado del agente, pane, modo y sesión.\n"
+                    f"• `/mute` o `/unmute`: Silencia o activa las alertas automáticas del agente.\n"
+                    f"• `/mode [compact|full]`: Configura el modo de notificaciones.\n"
                     f"• `/history [N]`: Muestra los últimos N mensajes de la sesión.\n"
                     f"• `/git` o `/diff`: Muestra el status o diff de git en el workspace.\n"
                     f"• `/read <archivo>`: Lee las primeras líneas de un archivo del workspace.\n"
@@ -805,11 +856,12 @@ class ShepherdCoordinator:
                             synced_ids.add(f"user:{p_hash}")
                             entry["synced_msg_ids"] = list(synced_ids)[-200:]
                             self.registry.save()
-                            logger.info(f"Dispatching raw desktop [PROMPT] to WhatsApp ({group_jid}): {prompt_clean[:50]}...")
-                            await self.whatsapp.send_message(
-                                group_jid,
-                                f"[PROMPT]\n{prompt_clean}"
-                            )
+                            if not entry.get("muted") and entry.get("notification_mode") != "compact":
+                                logger.info(f"Dispatching raw desktop [PROMPT] to WhatsApp ({group_jid}): {prompt_clean[:50]}...")
+                                await self.whatsapp.send_message(
+                                    group_jid,
+                                    f"[PROMPT]\n{prompt_clean}"
+                                )
 
             # 3. Check turn completion and typing presence
             if entry.get("awaiting_turn_completion"):
