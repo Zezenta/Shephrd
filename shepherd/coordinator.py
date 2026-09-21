@@ -230,13 +230,7 @@ class ShepherdCoordinator:
                 formatted = text
 
             chunks = chunk_markdown(formatted, max_chunk=MAX_MESSAGE_CHUNK)
-
-            sent_ok = True
-            for chunk in chunks:
-                ok = await self.whatsapp.send_message(group_jid, chunk)
-                if not ok:
-                    sent_ok = False
-                await asyncio.sleep(0.6)
+            sent_ok = await self.whatsapp.send_message_chunks(group_jid, chunks, delay=0.4)
 
             if sent_ok:
                 if msg.get("id"):
@@ -879,9 +873,8 @@ class ShepherdCoordinator:
                                     entry["synced_msg_ids"] = list(synced_ids)[-200:]
                                     self.registry.save()
                                     logger.info(f"Sending fallback completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
-                                    for c in chunk_markdown(cleaned, max_chunk=MAX_MESSAGE_CHUNK):
-                                        await self.whatsapp.send_message(group_jid, c)
-                                        await asyncio.sleep(0.6)
+                                    chunks = chunk_markdown(cleaned, max_chunk=MAX_MESSAGE_CHUNK)
+                                    await self.whatsapp.send_message_chunks(group_jid, chunks, delay=0.4)
                 else:
                     # Still actively working: refresh typing presence every 4s
                     if now - entry.get("last_typing_sent", 0) > 4:
