@@ -375,6 +375,24 @@ class ShepherdCoordinator:
                 else:
                     logger.error(f"Failed to create community group for {group_title}")
 
+            # Ensure exclusive pane assignment: detach pane_id from any other agent entry
+            target_entry = existing if existing else (entry if 'entry' in locals() and entry else None)
+            if target_entry:
+                for other_fp, other_entry in list(self.registry.data.get("agents", {}).items()):
+                    if other_entry is not target_entry and other_entry.get("active_pane_id") == pane_id:
+                        logger.info(
+                            f"Pane '{pane_id}' reassigned from '{other_entry.get('group_name')}' ({other_fp}) "
+                            f"to '{target_entry.get('group_name')}' ({fp}). Marking previous session offline."
+                        )
+                        other_entry["active_pane_id"] = None
+                        other_entry["status"] = "offline"
+                        other_entry["last_typing_sent"] = 0
+                        other_entry["awaiting_turn_completion"] = False
+                        other_entry["wa_in_flight"] = False
+                        if other_entry.get("group_jid"):
+                            asyncio.create_task(self.whatsapp.send_typing(other_entry["group_jid"], "paused"))
+                self.registry.save()
+
     @staticmethod
     def parse_command(body: str) -> tuple[str, list[str]] | None:
         """Parses slash, dash, exclamation, or keyword commands from message text."""
@@ -805,6 +823,34 @@ class ShepherdCoordinator:
                 await self.whatsapp.send_message(chat_id, msg)
                 return True
 
+        # Verify if entry is offline or has no active pane
+        entry_status = entry.get("status", "offline")
+        expected_kind = entry.get("agent_kind")
+
+        if entry_status == "offline" or not target_pane:
+            await self.whatsapp.send_message(
+                chat_id,
+                f"⚠️ *[Shepherd]* Agent *{entry.get('group_name')}* is currently offline (no active terminal pane attached).\n"
+                f"Start or resume this agent in Herdr to reconnect."
+            )
+            return True
+
+        # Safety check: verify live agent in target_pane matches expected agent_kind
+        agents = await self.herdr.list_agents()
+        live_agent = next((a for a in agents if a.get("pane_id") == target_pane), None)
+        if not live_agent or (expected_kind and live_agent.get("agent") and live_agent.get("agent") != expected_kind):
+            entry["status"] = "offline"
+            entry["active_pane_id"] = None
+            self.registry.save()
+            running_what = live_agent.get("agent") if live_agent else "nothing"
+            await self.whatsapp.send_message(
+                chat_id,
+                f"⚠️ *[Shepherd]* Agent *{entry.get('group_name')}* is no longer active in pane `{target_pane}` "
+                f"(currently running: *{running_what}*).\n"
+                f"Prompt was not sent to prevent misrouting."
+            )
+            return True
+
         logger.info(f"Routing WhatsApp message from '{chat_id}' to pane '{target_pane}': {body}")
 
         clean_body = body.strip()
@@ -842,12 +888,17 @@ class ShepherdCoordinator:
         """Polls active agent panes in Herdr for state transitions, questions, and completions."""
         agents = await self.herdr.list_agents()
         active_pane_ids = set()
+        live_pane_kinds = {}
 
         for agent in agents:
             pane_id = agent.get("pane_id")
             if not pane_id:
                 continue
             active_pane_ids.add(pane_id)
+            agent_kind = agent.get("agent")
+            sess_val = (agent.get("agent_session") or {}).get("value")
+            if agent_kind:
+                live_pane_kinds[pane_id] = agent_kind
 
             status = agent.get("agent_status")
             seq = agent.get("state_change_seq", 0)
@@ -857,8 +908,14 @@ class ShepherdCoordinator:
             entry = None
             for fp_key, e in self.registry.data.get("agents", {}).items():
                 if e.get("active_pane_id") == pane_id:
-                    entry = e
-                    break
+                    e_kind = e.get("agent_kind")
+                    e_sess = e.get("session_id")
+                    if sess_val and e_sess and e_sess == sess_val:
+                        entry = e
+                        break
+                    if e_kind and agent_kind and e_kind == agent_kind:
+                        entry = e
+                        break
 
             if not entry:
                 continue
@@ -994,10 +1051,20 @@ class ShepherdCoordinator:
 
         for fp, entry in self.registry.data.get("agents", {}).items():
             active_pane = entry.get("active_pane_id")
-            if active_pane and active_pane not in active_pane_ids and entry.get("status") == "online":
+            is_stale_pane = False
+            if active_pane:
+                if active_pane not in active_pane_ids:
+                    is_stale_pane = True
+                elif active_pane in live_pane_kinds and entry.get("agent_kind") and live_pane_kinds[active_pane] != entry.get("agent_kind"):
+                    is_stale_pane = True
+
+            if is_stale_pane and entry.get("status") == "online":
                 entry["status"] = "offline"
+                entry["active_pane_id"] = None
                 entry["last_typing_sent"] = 0
+                entry["awaiting_turn_completion"] = False
+                entry["wa_in_flight"] = False
                 self.registry.save()
-                logger.info(f"Agent '{entry.get('group_name')}' went offline.")
+                logger.info(f"Agent '{entry.get('group_name')}' went offline (pane vacated or agent changed).")
                 if entry.get("group_jid"):
                     asyncio.create_task(self.whatsapp.send_typing(entry["group_jid"], "paused"))

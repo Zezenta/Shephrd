@@ -216,19 +216,14 @@ async def fetch_recent_history(
 ) -> list[dict]:
     """Fetches up to `limit` recent messages between user and agent."""
     if agent_kind == "agy" and session_id:
-        h = get_agy_history(session_id, limit=limit)
-        if h:
-            return h
+        return get_agy_history(session_id, limit=limit)
     elif agent_kind == "codex" and session_id:
-        h = get_codex_history(session_id, limit=limit)
-        if h:
-            return h
+        return get_codex_history(session_id, limit=limit)
     elif agent_kind == "hermes" and session_id:
-        h = get_hermes_history(session_id, limit=limit)
-        if h:
-            return h
+        return get_hermes_history(session_id, limit=limit)
 
-    if pane_id and herdr_client:
+    # Fallback to terminal output ONLY for untracked raw panes without session ID
+    if pane_id and herdr_client and not session_id:
         try:
             output = await herdr_client.read_agent(pane_id, lines=120)
             cleaned = extract_latest_response_fn(output)

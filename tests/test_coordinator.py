@@ -60,5 +60,71 @@ class TestCoordinatorCommands(unittest.TestCase):
         self.assertIsNone(ShepherdCoordinator.parse_command(""))
 
 
+class TestCoordinatorRoutingSafeguards(unittest.IsolatedAsyncioTestCase):
+    async def test_offline_agent_routing_rejection(self):
+        coordinator = ShepherdCoordinator()
+        # Mock registry get_by_group_jid
+        coordinator.registry.get_by_group_jid = lambda jid: (
+            "fp1",
+            {
+                "group_jid": jid,
+                "group_name": "Test Group",
+                "status": "offline",
+                "active_pane_id": None,
+                "agent_kind": "codex",
+            },
+        )
+        sent_messages = []
+        async def mock_send(jid, text):
+            sent_messages.append((jid, text))
+            return True
+        coordinator.whatsapp.send_message = mock_send
+
+        handled = await coordinator.handle_whatsapp_message({
+            "chatId": "120363000000000001@g.us",
+            "body": "Hello agent",
+            "senderId": "593999999999@s.whatsapp.net",
+            "fromMe": False,
+        })
+        self.assertTrue(handled)
+        self.assertEqual(len(sent_messages), 1)
+        self.assertIn("currently offline", sent_messages[0][1])
+
+    async def test_mismatched_live_agent_routing_rejection(self):
+        coordinator = ShepherdCoordinator()
+        coordinator.registry.get_by_group_jid = lambda jid: (
+            "fp_codex",
+            {
+                "group_jid": jid,
+                "group_name": "Codex Group",
+                "status": "online",
+                "active_pane_id": "w5:p1",
+                "agent_kind": "codex",
+            },
+        )
+        # Herdr list_agents returns agy in that pane
+        async def mock_list_agents():
+            return [{"pane_id": "w5:p1", "agent": "agy"}]
+        coordinator.herdr.list_agents = mock_list_agents
+
+        sent_messages = []
+        async def mock_send(jid, text):
+            sent_messages.append((jid, text))
+            return True
+        coordinator.whatsapp.send_message = mock_send
+
+        handled = await coordinator.handle_whatsapp_message({
+            "chatId": "120363000000000001@g.us",
+            "body": "Hello codex",
+            "senderId": "593999999999@s.whatsapp.net",
+            "fromMe": False,
+        })
+        self.assertTrue(handled)
+        self.assertEqual(len(sent_messages), 1)
+        self.assertIn("no longer active", sent_messages[0][1])
+        self.assertIn("currently running: *agy*", sent_messages[0][1])
+
+
 if __name__ == "__main__":
     unittest.main()
+
