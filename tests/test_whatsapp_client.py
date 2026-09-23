@@ -25,6 +25,12 @@ class TestWhatsAppClient(unittest.IsolatedAsyncioTestCase):
         is_healthy = await client.health_check()
         self.assertTrue(is_healthy)
 
+    async def test_health_check_connected_status(self):
+        client = WhatsAppClient("http://127.0.0.1:3100")
+        client._get_json = AsyncMock(return_value={"status": "connected", "queueLength": 0})
+        is_healthy = await client.health_check()
+        self.assertTrue(is_healthy)
+
     async def test_health_check_failure(self):
         client = WhatsAppClient("http://127.0.0.1:3100")
         client._get_json = AsyncMock(return_value={"error": "Connection refused"})

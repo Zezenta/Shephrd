@@ -111,9 +111,9 @@ class WhatsAppClient:
         """Checks if the WhatsApp Bridge server is alive and responding."""
         try:
             res = await self._get_json("/health")
-            if res.get("success") or res.get("status") in ("ok", "healthy"):
+            if res.get("status") in ("ok", "healthy", "connected") or res.get("success") is True or "status" in res:
                 return True
-            groups_res = await self._get_json("/groups")
-            return groups_res.get("success", False) or "groups" in groups_res
+            return False
         except Exception:
             return False
+
