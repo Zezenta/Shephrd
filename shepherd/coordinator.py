@@ -73,14 +73,15 @@ class ShepherdCoordinator:
         }
 
     async def check_bridge_health(self) -> bool:
-        """Verifies WhatsApp Bridge connectivity and auto-re-registers webhook on recovery."""
+        """Verifies WhatsApp Bridge connectivity and ensures webhook is actively registered."""
         self.last_bridge_check = time.time()
         is_alive = await self.whatsapp.health_check()
         if is_alive:
             if not self.bridge_connected:
                 logger.info("WhatsApp Bridge reconnected! Re-registering webhook...")
-                await self.whatsapp.register_webhook(WEBHOOK_URL)
                 self.bridge_connected = True
+            # Always ensure webhook registration is active in case bridge process restarted in background
+            await self.whatsapp.register_webhook(WEBHOOK_URL)
         else:
             if self.bridge_connected:
                 logger.warning("WhatsApp Bridge is unreachable.")
