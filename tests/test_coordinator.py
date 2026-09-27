@@ -125,6 +125,79 @@ class TestCoordinatorRoutingSafeguards(unittest.IsolatedAsyncioTestCase):
         self.assertIn("currently running: *agy*", sent_messages[0][1])
 
 
+class TestCoordinatorHistorySync(unittest.IsolatedAsyncioTestCase):
+    async def test_sync_missing_history_dedup_safeguards(self):
+        coordinator = ShepherdCoordinator()
+        entry = {
+            "group_jid": "120363000000000004@g.us",
+            "group_name": "Test Group",
+            "agent_kind": "agy",
+            "session_id": "test_session",
+            "active_pane_id": "w1:p1",
+            "last_sent_response": "Already sent response",
+            "last_dispatched_prompt": "Already dispatched prompt",
+            "wa_prompts": ["Previous WA prompt"],
+            "synced_msg_ids": [],
+        }
+
+        async def mock_history(herdr, kind, sess, pane, extract_fn, limit=10):
+            return [
+                {
+                    "id": "agy:test_session:step_1",
+                    "role": "user",
+                    "text": "Already dispatched prompt",
+                    "hash": "hash_u1",
+                },
+                {
+                    "id": "agy:test_session:step_2",
+                    "role": "agent",
+                    "text": "Already sent response",
+                    "hash": "hash_a1",
+                },
+                {
+                    "id": "agy:test_session:step_3",
+                    "role": "user",
+                    "text": "Previous WA prompt",
+                    "hash": "hash_u2",
+                },
+                {
+                    "id": "agy:test_session:step_4",
+                    "role": "agent",
+                    "text": "Brand new response to be sent once",
+                    "hash": "hash_a2",
+                },
+            ]
+
+        import shepherd.coordinator
+        orig_fetch = shepherd.coordinator.fetch_recent_history
+        shepherd.coordinator.fetch_recent_history = mock_history
+
+        sent_messages = []
+        async def mock_send_chunks(jid, chunks, delay=0.4):
+            sent_messages.extend(chunks)
+            return True
+        coordinator.whatsapp.send_message_chunks = mock_send_chunks
+        coordinator.registry.save = lambda: None
+
+        try:
+            sent_count = await coordinator.sync_missing_history(entry)
+            self.assertEqual(sent_count, 1)
+            self.assertEqual(len(sent_messages), 1)
+            self.assertEqual(sent_messages[0], "Brand new response to be sent once")
+            self.assertEqual(entry["last_sent_response"], "Brand new response to be sent once")
+
+            self.assertIn("agy:test_session:step_1", entry["synced_msg_ids"])
+            self.assertIn("agy:test_session:step_2", entry["synced_msg_ids"])
+            self.assertIn("agy:test_session:step_3", entry["synced_msg_ids"])
+            self.assertIn("agy:test_session:step_4", entry["synced_msg_ids"])
+
+            sent_count2 = await coordinator.sync_missing_history(entry)
+            self.assertEqual(sent_count2, 0)
+            self.assertEqual(len(sent_messages), 1)
+        finally:
+            shepherd.coordinator.fetch_recent_history = orig_fetch
+
+
 if __name__ == "__main__":
     unittest.main()
 

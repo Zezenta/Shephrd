@@ -1,5 +1,5 @@
 import unittest
-from shepherd.utils import norm_hash, chunk_markdown
+from shepherd.utils import norm_hash, chunk_markdown, append_synced_ids
 
 
 class TestUtils(unittest.TestCase):
@@ -8,6 +8,21 @@ class TestUtils(unittest.TestCase):
         text2 = "Hello world"
         self.assertEqual(norm_hash(text1), norm_hash(text2))
         self.assertEqual(len(norm_hash(text1)), 16)
+
+    def test_append_synced_ids_fifo_and_dedup(self):
+        initial = ["id1", "id2", "id3"]
+        result = append_synced_ids(initial, ["id2", "id4", "id5"], max_bound=10)
+        self.assertEqual(result, ["id1", "id2", "id3", "id4", "id5"])
+
+    def test_append_synced_ids_bounding(self):
+        initial = [f"msg_{i}" for i in range(10)]
+        result = append_synced_ids(initial, ["msg_10", "msg_11"], max_bound=5)
+        # Should keep only the newest 5: msg_7, msg_8, msg_9, msg_10, msg_11
+        self.assertEqual(result, ["msg_7", "msg_8", "msg_9", "msg_10", "msg_11"])
+
+    def test_append_synced_ids_empty_and_none(self):
+        self.assertEqual(append_synced_ids(None, ["a", None, "b"]), ["a", "b"])
+        self.assertEqual(append_synced_ids([], []), [])
 
     def test_chunk_markdown_short(self):
         text = "Short message that fits easily"

@@ -237,3 +237,29 @@ async def fetch_recent_history(
         except Exception:
             pass
     return []
+
+
+def get_agent_history_mtime(agent_kind: str, session_id: str | None) -> float:
+    """Returns the last modification time of the agent's session transcript file on disk."""
+    if not session_id:
+        return 0.0
+
+    try:
+        if agent_kind == "agy":
+            tp = os.path.expanduser(
+                f"~/.gemini/antigravity-cli/brain/{session_id}/.system_generated/logs/transcript.jsonl"
+            )
+            if os.path.exists(tp):
+                return os.path.getmtime(tp)
+        elif agent_kind == "codex":
+            pattern = os.path.expanduser(f"~/.codex/sessions/**/rollout-*{session_id}*.jsonl")
+            matches = glob.glob(pattern, recursive=True)
+            if matches and os.path.exists(matches[0]):
+                return os.path.getmtime(matches[0])
+        elif agent_kind == "hermes":
+            hf = os.path.expanduser(f"~/.hermes/sessions/{session_id}.json")
+            if os.path.exists(hf):
+                return os.path.getmtime(hf)
+    except Exception as e:
+        logger.debug(f"Error checking history mtime for {agent_kind} {session_id}: {e}")
+    return 0.0

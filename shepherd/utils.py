@@ -11,6 +11,23 @@ def norm_hash(text: str) -> str:
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
 
 
+def append_synced_ids(
+    existing_ids: list[str] | None,
+    new_ids: list[str | None],
+    max_bound: int = 1000,
+) -> list[str]:
+    """Appends new IDs to existing_ids preserving strict FIFO insertion order, bounding to max_bound."""
+    result = list(existing_ids) if existing_ids else []
+    seen = set(result)
+    for nid in new_ids:
+        if nid and nid not in seen:
+            seen.add(nid)
+            result.append(nid)
+    if len(result) > max_bound:
+        result = result[-max_bound:]
+    return result
+
+
 def chunk_markdown(text: str, max_chunk: int = 3800) -> list[str]:
     """Splits a long markdown message into clean chunks, preserving code fences and line breaks."""
     if len(text) <= max_chunk:

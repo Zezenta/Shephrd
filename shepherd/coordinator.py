@@ -22,7 +22,7 @@ from shepherd.config import (
 from shepherd.registry import ShepherdRegistry
 from shepherd.clients.herdr import HerdrClient
 from shepherd.clients.whatsapp import WhatsAppClient
-from shepherd.parsers.history import fetch_recent_history
+from shepherd.parsers.history import fetch_recent_history, get_agent_history_mtime
 from shepherd.parsers.terminal import (
     is_terminal_idle_prompt,
     is_terminal_still_working,
@@ -30,7 +30,7 @@ from shepherd.parsers.terminal import (
     extract_question_dialog,
     extract_latest_response,
 )
-from shepherd.utils import norm_hash, chunk_markdown
+from shepherd.utils import norm_hash, chunk_markdown, append_synced_ids
 
 logger = logging.getLogger("shepherd.coordinator")
 
@@ -49,6 +49,8 @@ class ShepherdCoordinator:
         self.last_seen_output = {}  # pane_id -> text
         self.last_seen_status = {}  # pane_id -> status
         self.last_seen_seq = {}     # pane_id -> seq
+        self.last_seen_mtime = {}   # pane_id -> float
+        self.last_sync_time = {}    # pane_id -> float
         self.start_time = time.time()
         self.messages_forwarded = 0
         self.commands_executed = 0
@@ -161,15 +163,15 @@ class ShepherdCoordinator:
         if not history:
             return
 
-        synced_ids = set(entry.get("synced_msg_ids", []))
+        to_add = []
         for msg in history:
             if msg.get("id"):
-                synced_ids.add(msg["id"])
+                to_add.append(msg["id"])
             if msg.get("hash"):
-                synced_ids.add(msg["hash"])
-                synced_ids.add(f"{msg.get('role')}:{msg['hash']}")
+                to_add.append(msg["hash"])
+                to_add.append(f"{msg.get('role')}:{msg['hash']}")
 
-        entry["synced_msg_ids"] = list(synced_ids)[-200:]
+        entry["synced_msg_ids"] = append_synced_ids(entry.get("synced_msg_ids", []), to_add, max_bound=1000)
         self.registry.save()
 
     async def sync_missing_history(self, entry: dict, limit: int = 10) -> int:
@@ -188,38 +190,86 @@ class ShepherdCoordinator:
         if not history:
             return 0
 
-        synced_ids = set(entry.get("synced_msg_ids", []))
+        synced_list = list(entry.get("synced_msg_ids", []))
+        synced_ids = set(synced_list)
 
         # Backfill initial synced_ids from existing fields if empty
-        if not synced_ids:
+        if not synced_list:
+            backfill = []
             if entry.get("last_sent_response"):
-                synced_ids.add(norm_hash(entry["last_sent_response"]))
-                synced_ids.add(f"agent:{norm_hash(entry['last_sent_response'])}")
+                h = norm_hash(entry["last_sent_response"])
+                backfill.extend([h, f"agent:{h}"])
             if entry.get("last_dispatched_prompt"):
-                synced_ids.add(norm_hash(entry["last_dispatched_prompt"]))
-                synced_ids.add(f"user:{norm_hash(entry['last_dispatched_prompt'])}")
+                h = norm_hash(entry["last_dispatched_prompt"])
+                backfill.extend([h, f"user:{h}"])
             for wp in entry.get("wa_prompts", []):
-                synced_ids.add(norm_hash(wp))
-                synced_ids.add(f"user:{norm_hash(wp)}")
+                h = norm_hash(wp)
+                backfill.extend([h, f"user:{h}"])
+            synced_list = append_synced_ids(synced_list, backfill, max_bound=1000)
+            synced_ids = set(synced_list)
+            entry["synced_msg_ids"] = synced_list
+
+        last_sent_resp = (entry.get("last_sent_response") or "").strip()
+        last_sent_resp_norm = norm_hash(last_sent_resp) if last_sent_resp else None
+
+        last_dispatched = (entry.get("last_dispatched_prompt") or "").strip()
+        last_dispatched_norm = norm_hash(last_dispatched) if last_dispatched else None
+
+        wa_prompts_set = set()
+        for wp in entry.get("wa_prompts", []):
+            wp_str = wp.strip()
+            if wp_str:
+                wa_prompts_set.add(wp_str)
+                wa_prompts_set.add(norm_hash(wp_str))
 
         missing_messages = []
+        newly_synced_ids = []
+
         for msg in history:
             m_id = msg.get("id")
             m_hash = msg.get("hash")
             role = msg.get("role")
+            text = (msg.get("text") or "").strip()
+
+            # 1. Check if ID or hash is already in synced_ids
             if (
                 (m_id and m_id in synced_ids)
                 or (m_hash and m_hash in synced_ids)
                 or (m_hash and f"{role}:{m_hash}" in synced_ids)
             ):
                 continue
+
+            # 2. Safeguard: agent response already sent to WhatsApp
+            if role == "agent" and text:
+                if (last_sent_resp and text == last_sent_resp) or (last_sent_resp_norm and m_hash == last_sent_resp_norm):
+                    newly_synced_ids.extend([m_id, m_hash, f"agent:{m_hash}"])
+                    continue
+
+            # 3. Safeguard: user prompt already dispatched
+            if role == "user" and text:
+                if (
+                    (last_dispatched and text == last_dispatched)
+                    or (last_dispatched_norm and m_hash == last_dispatched_norm)
+                    or text in wa_prompts_set
+                    or m_hash in wa_prompts_set
+                ):
+                    newly_synced_ids.extend([m_id, m_hash, f"user:{m_hash}"])
+                    continue
+
             missing_messages.append(msg)
+
+        if newly_synced_ids:
+            synced_list = append_synced_ids(synced_list, newly_synced_ids, max_bound=1000)
+            synced_ids = set(synced_list)
+            entry["synced_msg_ids"] = synced_list
+            self.registry.save()
 
         if not missing_messages:
             return 0
 
         logger.info(f"Sending {len(missing_messages)} missing messages individually to WhatsApp ({group_jid})...")
 
+        sent_ids = []
         for msg in missing_messages:
             role = msg.get("role")
             text = msg.get("text", "").strip()
@@ -240,10 +290,10 @@ class ShepherdCoordinator:
 
             if sent_ok:
                 if msg.get("id"):
-                    synced_ids.add(msg["id"])
+                    sent_ids.append(msg["id"])
                 if msg.get("hash"):
-                    synced_ids.add(msg["hash"])
-                    synced_ids.add(f"{role}:{msg['hash']}")
+                    sent_ids.append(msg["hash"])
+                    sent_ids.append(f"{role}:{msg['hash']}")
                 if role == "user":
                     entry["last_dispatched_prompt"] = text
                 elif role == "agent":
@@ -251,13 +301,10 @@ class ShepherdCoordinator:
                     entry["awaiting_turn_completion"] = False
                     entry["wa_in_flight"] = False
 
-        # Keep synced_msg_ids bounded to last 200 entries
-        synced_list = list(synced_ids)
-        if len(synced_list) > 200:
-            synced_list = synced_list[-200:]
+        if sent_ids:
+            entry["synced_msg_ids"] = append_synced_ids(entry.get("synced_msg_ids", []), sent_ids, max_bound=1000)
+            self.registry.save()
 
-        entry["synced_msg_ids"] = synced_list
-        self.registry.save()
         return len(missing_messages)
 
     async def sync_agents(self):
@@ -297,8 +344,16 @@ class ShepherdCoordinator:
             existing_fp, existing = self.find_existing_agent_entry(agent, ws, fp)
 
             if existing:
+                # If existing entry has a session_id and Herdr did not return one on this tick,
+                # do not downgrade the fingerprint to the fallback cwd:tab_id key
+                if not sess_val and existing.get("session_id"):
+                    fp = existing_fp
+
                 # Update fingerprint alias if session was discovered
                 if existing_fp != fp:
+                    if existing_fp in self.registry.data.get("agents", {}):
+                        del self.registry.data["agents"][existing_fp]
+                    existing["fingerprint"] = fp
                     self.registry.register_agent(fp, existing)
 
                 if sess_val and existing.get("session_id") != sess_val:
@@ -870,10 +925,12 @@ class ShepherdCoordinator:
         if len(wa_prompts) > 30:
             wa_prompts.pop(0)
 
-        synced_ids = set(entry.get("synced_msg_ids", []))
-        synced_ids.add(norm_hash(clean_body))
-        synced_ids.add(f"user:{norm_hash(clean_body)}")
-        entry["synced_msg_ids"] = list(synced_ids)[-200:]
+        p_hash = norm_hash(clean_body)
+        entry["synced_msg_ids"] = append_synced_ids(
+            entry.get("synced_msg_ids", []),
+            [p_hash, f"user:{p_hash}"],
+            max_bound=1000,
+        )
         self.registry.save()
 
         # Immediately set writing presence so user sees feedback right away
@@ -926,9 +983,30 @@ class ShepherdCoordinator:
             group_jid = entry.get("group_jid")
             now = time.time()
 
-            # ALWAYS sync any missing messages from session transcript
-            # (Runs on every poll cycle for all active sessions, guaranteeing zero lost responses)
-            sent_count = await self.sync_missing_history(entry, limit=10)
+            # Determine whether to sync history from transcript:
+            curr_mtime = get_agent_history_mtime(agent_kind, sess_val or entry.get("session_id"))
+            prev_mtime = self.last_seen_mtime.get(pane_id, 0.0)
+            status_changed = (status != prev_status)
+            seq_changed = (seq != prev_seq)
+            is_active_turn = (status == "working" or entry.get("awaiting_turn_completion", False))
+            mtime_changed = (curr_mtime > prev_mtime)
+            is_first_check = (pane_id not in self.last_seen_mtime)
+            periodic_check = (now - self.last_sync_time.get(pane_id, 0.0) > 60.0)
+
+            should_sync = (
+                is_first_check
+                or mtime_changed
+                or is_active_turn
+                or status_changed
+                or seq_changed
+                or periodic_check
+            )
+
+            sent_count = 0
+            if should_sync:
+                sent_count = await self.sync_missing_history(entry, limit=10)
+                self.last_seen_mtime[pane_id] = curr_mtime
+                self.last_sync_time[pane_id] = now
 
             # 1. Check for blocked / approval state
             if status == "blocked" and prev_status != "blocked":
@@ -965,9 +1043,11 @@ class ShepherdCoordinator:
                         )
                         if not is_synced and not entry.get("wa_in_flight", False):
                             entry["last_dispatched_prompt"] = prompt_clean
-                            synced_ids.add(p_hash)
-                            synced_ids.add(f"user:{p_hash}")
-                            entry["synced_msg_ids"] = list(synced_ids)[-200:]
+                            entry["synced_msg_ids"] = append_synced_ids(
+                                entry.get("synced_msg_ids", []),
+                                [p_hash, f"user:{p_hash}"],
+                                max_bound=1000,
+                            )
                             self.registry.save()
                             if not entry.get("muted") and entry.get("notification_mode") != "compact":
                                 logger.info(f"Dispatching raw desktop [PROMPT] to WhatsApp ({group_jid}): {prompt_clean[:50]}...")
@@ -1029,9 +1109,11 @@ class ShepherdCoordinator:
                                     and f"agent:{c_hash}" not in synced_ids
                                 ):
                                     entry["last_sent_response"] = cleaned
-                                    synced_ids.add(c_hash)
-                                    synced_ids.add(f"agent:{c_hash}")
-                                    entry["synced_msg_ids"] = list(synced_ids)[-200:]
+                                    entry["synced_msg_ids"] = append_synced_ids(
+                                        entry.get("synced_msg_ids", []),
+                                        [c_hash, f"agent:{c_hash}"],
+                                        max_bound=1000,
+                                    )
                                     self.registry.save()
                                     logger.info(f"Sending fallback completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
                                     chunks = chunk_markdown(cleaned, max_chunk=MAX_MESSAGE_CHUNK)

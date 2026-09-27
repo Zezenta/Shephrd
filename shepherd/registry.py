@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from shepherd.config import COMMUNITY_JID
+from shepherd.utils import append_synced_ids
 
 logger = logging.getLogger("shepherd.registry")
 
@@ -85,14 +86,14 @@ class ShepherdRegistry:
             sorted_entries = sorted(entries, key=sort_key, reverse=True)
             canonical_fp, canonical_entry = sorted_entries[0]
 
-            merged_synced = set(canonical_entry.get("synced_msg_ids", []))
+            merged_list = list(canonical_entry.get("synced_msg_ids", []))
             for fp, discarded in sorted_entries[1:]:
-                merged_synced.update(discarded.get("synced_msg_ids", []))
+                merged_list = append_synced_ids(merged_list, discarded.get("synced_msg_ids", []), max_bound=1000)
                 del agents[fp]
                 removed_count += 1
                 logger.info(f"Deduplicated duplicate registry key '{fp}' for group '{canonical_entry.get('group_name')}'.")
 
-            canonical_entry["synced_msg_ids"] = list(merged_synced)[-200:]
+            canonical_entry["synced_msg_ids"] = merged_list
 
         if removed_count > 0:
             self.save()

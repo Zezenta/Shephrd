@@ -78,6 +78,13 @@ class TestParsers(unittest.TestCase):
         clean2 = sanitize_user_input(wrapped2)
         self.assertEqual(clean2, "Explain how async works")
 
+    def test_get_agent_history_mtime_none_or_missing(self):
+        from shepherd.parsers.history import get_agent_history_mtime
+        self.assertEqual(get_agent_history_mtime("agy", None), 0.0)
+        self.assertEqual(get_agent_history_mtime("agy", "nonexistent-session-12345"), 0.0)
+        self.assertEqual(get_agent_history_mtime("codex", "nonexistent-session-12345"), 0.0)
+        self.assertEqual(get_agent_history_mtime("hermes", "nonexistent-session-12345"), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
