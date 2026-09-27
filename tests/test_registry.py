@@ -55,6 +55,54 @@ class TestRegistry(unittest.TestCase):
         self.assertIn("agy:recent_off:t1", reg2.data["agents"])
         self.assertNotIn("agy:old_off:t1", reg2.data["agents"])
 
+    def test_get_by_group_jid_prioritizes_online_entry(self):
+        reg = ShepherdRegistry(self.filepath)
+        jid = "120363000000000010@g.us"
+        reg.register_agent("agy:old_alias", {
+            "group_jid": jid,
+            "status": "offline",
+            "active_pane_id": None,
+            "group_name": "Test Group",
+        })
+        reg.register_agent("agy:live_session", {
+            "group_jid": jid,
+            "status": "online",
+            "active_pane_id": "wH:p1",
+            "group_name": "Test Group",
+        })
+
+        fp, matched = reg.get_by_group_jid(jid)
+        self.assertEqual(fp, "agy:live_session")
+        self.assertEqual(matched["status"], "online")
+        self.assertEqual(matched["active_pane_id"], "wH:p1")
+
+    def test_deduplicate_by_group_jid(self):
+        reg = ShepherdRegistry(self.filepath)
+        jid = "120363000000000009@g.us"
+        reg.register_agent("agy:old1", {
+            "group_jid": jid,
+            "status": "offline",
+            "active_pane_id": None,
+            "group_name": "Test Group",
+            "synced_msg_ids": ["msg1"],
+        })
+        reg.register_agent("agy:live", {
+            "group_jid": jid,
+            "status": "online",
+            "active_pane_id": "wH:p1",
+            "group_name": "Test Group",
+            "synced_msg_ids": ["msg2"],
+        })
+
+        removed = reg.deduplicate_by_group_jid()
+        self.assertEqual(removed, 1)
+
+        reg2 = ShepherdRegistry(self.filepath)
+        self.assertNotIn("agy:old1", reg2.data["agents"])
+        self.assertIn("agy:live", reg2.data["agents"])
+        self.assertIn("msg1", reg2.data["agents"]["agy:live"]["synced_msg_ids"])
+        self.assertIn("msg2", reg2.data["agents"]["agy:live"]["synced_msg_ids"])
+
 
 if __name__ == "__main__":
     unittest.main()

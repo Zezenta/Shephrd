@@ -43,6 +43,7 @@ class ShepherdCoordinator:
         bridge_base_url: str = BRIDGE_BASE_URL,
     ):
         self.registry = ShepherdRegistry(registry_file)
+        self.registry.deduplicate_by_group_jid()
         self.herdr = HerdrClient(herdr_sock_path)
         self.whatsapp = WhatsAppClient(bridge_base_url)
         self.last_seen_output = {}  # pane_id -> text
@@ -393,6 +394,7 @@ class ShepherdCoordinator:
                         if other_entry.get("group_jid"):
                             asyncio.create_task(self.whatsapp.send_typing(other_entry["group_jid"], "paused"))
                 self.registry.save()
+        self.registry.deduplicate_by_group_jid()
 
     @staticmethod
     def parse_command(body: str) -> tuple[str, list[str]] | None:

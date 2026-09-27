@@ -43,10 +43,60 @@ class ShepherdRegistry:
         return self.data.get("agents", {}).get(fp)
 
     def get_by_group_jid(self, group_jid: str) -> tuple[str, dict] | tuple[None, None]:
+        best_fp = None
+        best_entry = None
         for fp, entry in self.data.get("agents", {}).items():
             if entry.get("group_jid") == group_jid:
-                return fp, entry
-        return None, None
+                # Prioritize active/online entries over stale/offline ones
+                if entry.get("status") == "online" and entry.get("active_pane_id"):
+                    return fp, entry
+                if best_entry is None:
+                    best_fp = fp
+                    best_entry = entry
+                elif entry.get("status") == "online":
+                    best_fp = fp
+                    best_entry = entry
+                elif entry.get("last_active_at", 0) > best_entry.get("last_active_at", 0):
+                    best_fp = fp
+                    best_entry = entry
+        return best_fp, best_entry
+
+    def deduplicate_by_group_jid(self) -> int:
+        """Deduplicates multiple registry entries sharing the same group_jid, keeping the active/latest one."""
+        agents = self.data.get("agents", {})
+        from collections import defaultdict
+        by_jid = defaultdict(list)
+        for fp, entry in agents.items():
+            jid = entry.get("group_jid")
+            if jid:
+                by_jid[jid].append((fp, entry))
+
+        removed_count = 0
+        for jid, entries in by_jid.items():
+            if len(entries) <= 1:
+                continue
+
+            def sort_key(item):
+                fp, e = item
+                is_live = 1 if (e.get("status") == "online" and e.get("active_pane_id")) else 0
+                is_online = 1 if e.get("status") == "online" else 0
+                return (is_live, is_online, e.get("last_active_at", 0))
+
+            sorted_entries = sorted(entries, key=sort_key, reverse=True)
+            canonical_fp, canonical_entry = sorted_entries[0]
+
+            merged_synced = set(canonical_entry.get("synced_msg_ids", []))
+            for fp, discarded in sorted_entries[1:]:
+                merged_synced.update(discarded.get("synced_msg_ids", []))
+                del agents[fp]
+                removed_count += 1
+                logger.info(f"Deduplicated duplicate registry key '{fp}' for group '{canonical_entry.get('group_name')}'.")
+
+            canonical_entry["synced_msg_ids"] = list(merged_synced)[-200:]
+
+        if removed_count > 0:
+            self.save()
+        return removed_count
 
     def register_agent(self, fp: str, entry: dict):
         if "agents" not in self.data:
