@@ -35,6 +35,73 @@ from shepherd.utils import norm_hash, chunk_markdown, append_synced_ids
 logger = logging.getLogger("shepherd.coordinator")
 
 
+def generate_agent_group_title(
+    ws_label: str,
+    agent_kind: str,
+    tab_id: str | None = None,
+    tab_info: dict | None = None,
+    multi_tab: bool = False,
+) -> str:
+    """
+    Generates a descriptive and unique WhatsApp group subject for an agent.
+
+    Examples:
+      - Single tab in demo-app:
+          '📁 demo-app (Agy)'
+      - Tab 2 in demo-app:
+          '📁 demo-app · Tab 2 (Agy)'
+      - Tab labeled 'analyze' in data-pipeline:
+          '📁 data-pipeline · analyze (Agy)'
+      - Tab labeled 'facebook' in data-pipeline:
+          '📁 data-pipeline · facebook (Agy)'
+    """
+    clean_ws = ws_label or "workspace"
+    clean_kind = (agent_kind or "agent").capitalize()
+
+    tab_label = (tab_info or {}).get("label")
+    tab_num = (tab_info or {}).get("number")
+
+    # If tab_num is not in tab_info, extract from tab_id (e.g. 'wK:t2' -> 2)
+    if tab_num is None and tab_id:
+        tag = tab_id.split(":")[-1]
+        num_part = tag.lstrip("t")
+        if num_part.isdigit():
+            tab_num = int(num_part)
+
+    discriminator = None
+
+    # Check if there is a custom user-defined label for the tab (not just a generic digit or ws name)
+    if tab_label:
+        tl_str = str(tab_label).strip()
+        is_generic_num = tl_str.isdigit() or (tab_num is not None and tl_str == str(tab_num))
+        is_same_as_ws = tl_str.lower() == clean_ws.lower()
+        if not is_generic_num and not is_same_as_ws:
+            discriminator = tl_str
+
+    if not discriminator:
+        # If tab index > 1, add Tab number discriminator
+        if tab_num is not None and tab_num > 1:
+            discriminator = f"Tab {tab_num}"
+        elif tab_id and not (tab_id.endswith(":t1") or tab_id == "t1"):
+            tag = tab_id.split(":")[-1]
+            num_part = tag.lstrip("t")
+            if num_part.isdigit() and int(num_part) > 1:
+                discriminator = f"Tab {num_part}"
+            elif not num_part.isdigit():
+                discriminator = tag
+
+    if discriminator:
+        title = f"📁 {clean_ws} · {discriminator} ({clean_kind})"
+    else:
+        title = f"📁 {clean_ws} ({clean_kind})"
+
+    # Safety clamp to avoid WhatsApp group subject limit (100 chars max)
+    if len(title) > 85:
+        title = title[:82] + "..."
+
+    return title
+
+
 class ShepherdCoordinator:
     def __init__(
         self,
@@ -104,50 +171,98 @@ class ShepherdCoordinator:
         tab_id = agent_dict.get("tab_id") or "t1"
         return f"{agent_kind}:{cwd}:{tab_id}"
 
-    def find_existing_agent_entry(self, agent_dict: dict, ws_dict: dict, fp: str) -> tuple[str | None, dict | None]:
-        """Finds an existing registry entry across multiple identifiers to prevent duplicate groups."""
-        # 1. Direct fingerprint match
-        entry = self.registry.get_by_fingerprint(fp)
-        if entry:
-            return fp, entry
+    generate_agent_group_title = staticmethod(generate_agent_group_title)
 
+    def find_existing_agent_entry(
+        self,
+        agent_dict: dict,
+        ws_dict: dict,
+        fp: str,
+        expected_title: str | None = None,
+        live_pane_ids: set[str] | None = None,
+    ) -> tuple[str | None, dict | None]:
+        """Finds an existing registry entry across multiple identifiers to prevent duplicate groups."""
         agent_kind = agent_dict.get("agent") or "unknown"
         agent_session = agent_dict.get("agent_session") or {}
         sess_val = agent_session.get("value")
         cwd = agent_dict.get("cwd", "")
         ws_id = agent_dict.get("workspace_id")
+        tab_id = agent_dict.get("tab_id")
+        pane_id = agent_dict.get("pane_id")
         ws_label = ws_dict.get("label") or os.path.basename(cwd) or "workspace"
-        expected_title = f"📁 {ws_label} ({agent_kind.capitalize()})"
+
+        if not expected_title:
+            expected_title = generate_agent_group_title(
+                ws_label=ws_label,
+                agent_kind=agent_kind,
+                tab_id=tab_id,
+            )
 
         agents = self.registry.data.get("agents", {})
+
+        def is_eligible(candidate: dict) -> bool:
+            # 1. Do not match if candidate is actively tied to a different live pane
+            other_pane = candidate.get("active_pane_id")
+            if other_pane and other_pane != pane_id and live_pane_ids and other_pane in live_pane_ids:
+                return False
+            # 2. Agent kind must match
+            cand_kind = candidate.get("agent_kind")
+            if cand_kind and cand_kind != agent_kind:
+                return False
+            return True
+
+        # 1. Direct fingerprint match
+        entry = self.registry.get_by_fingerprint(fp)
+        if entry and is_eligible(entry):
+            return fp, entry
 
         # 2. Match by session ID if present
         if sess_val:
             for existing_fp, existing in agents.items():
-                if existing.get("session_id") == sess_val:
+                if existing.get("session_id") == sess_val and is_eligible(existing):
                     return existing_fp, existing
 
-        # 3. Match by exact group name
-        for existing_fp, existing in agents.items():
-            if existing.get("group_name") == expected_title:
-                return existing_fp, existing
-
-        # 4. Match by exact cwd + agent_kind
-        if cwd:
+        # 3. Match by active_pane_id if this pane was already registered for this agent kind
+        if pane_id:
             for existing_fp, existing in agents.items():
-                if existing.get("cwd") == cwd and existing.get("agent_kind") == agent_kind:
+                if existing.get("active_pane_id") == pane_id and is_eligible(existing):
                     return existing_fp, existing
 
-        # 5. Match by workspace label + agent_kind
-        for existing_fp, existing in agents.items():
-            if existing.get("workspace") == ws_label and existing.get("agent_kind") == agent_kind:
-                return existing_fp, existing
-
-        # 6. Match by workspace_id + agent_kind
-        if ws_id:
+        # 4. Match by tab_id within the workspace
+        if tab_id:
             for existing_fp, existing in agents.items():
-                if existing.get("workspace_id") == ws_id and existing.get("agent_kind") == agent_kind:
+                if (
+                    existing.get("tab_id") == tab_id
+                    and (
+                        (ws_id and existing.get("workspace_id") == ws_id)
+                        or (cwd and existing.get("cwd") == cwd)
+                        or (ws_label and existing.get("workspace") == ws_label)
+                    )
+                    and is_eligible(existing)
+                ):
                     return existing_fp, existing
+
+        # 5. Match by exact group name if title matches
+        if expected_title:
+            for existing_fp, existing in agents.items():
+                if existing.get("group_name") == expected_title and is_eligible(existing):
+                    e_tab = existing.get("tab_id")
+                    if not e_tab or not tab_id or e_tab == tab_id:
+                        return existing_fp, existing
+
+        # 6. Fallback match by exact cwd / workspace ONLY IF tab_id does not conflict
+        for existing_fp, existing in agents.items():
+            if not is_eligible(existing):
+                continue
+            e_tab = existing.get("tab_id")
+            if e_tab and tab_id and e_tab != tab_id:
+                continue
+            if cwd and existing.get("cwd") == cwd:
+                return existing_fp, existing
+            if ws_id and existing.get("workspace_id") == ws_id:
+                return existing_fp, existing
+            if ws_label and existing.get("workspace") == ws_label:
+                return existing_fp, existing
 
         return None, None
 
@@ -315,6 +430,18 @@ class ShepherdCoordinator:
         agents = await self.herdr.list_agents()
         snapshot = await self.herdr.get_snapshot()
         workspaces = {w["workspace_id"]: w for w in snapshot.get("workspaces", [])}
+        tabs = {t["tab_id"]: t for t in snapshot.get("tabs", [])}
+        live_pane_ids = {a.get("pane_id") for a in agents if a.get("pane_id")}
+
+        # Count tabs and agents per workspace to detect multi-tab setups
+        ws_tabs_count = {}
+        for t in snapshot.get("tabs", []):
+            w_id = t.get("workspace_id")
+            ws_tabs_count[w_id] = ws_tabs_count.get(w_id, 0) + 1
+        ws_agents_count = {}
+        for a in agents:
+            w_id = a.get("workspace_id")
+            ws_agents_count[w_id] = ws_agents_count.get(w_id, 0) + 1
 
         for agent in agents:
             pane_id = agent.get("pane_id")
@@ -327,6 +454,7 @@ class ShepherdCoordinator:
             ws_label = ws.get("label") or os.path.basename(cwd) or "workspace"
             agent_kind = agent.get("agent") or "agent"
             sess_val = (agent.get("agent_session") or {}).get("value")
+            tab_id = agent.get("tab_id")
 
             fp = self.compute_fingerprint(agent, ws)
 
@@ -341,7 +469,23 @@ class ShepherdCoordinator:
             ):
                 continue
 
-            existing_fp, existing = self.find_existing_agent_entry(agent, ws, fp)
+            is_multi_tab = (ws_tabs_count.get(ws_id, 0) > 1) or (ws_agents_count.get(ws_id, 0) > 1)
+            tab_info = tabs.get(tab_id)
+            group_title = generate_agent_group_title(
+                ws_label=ws_label,
+                agent_kind=agent_kind,
+                tab_id=tab_id,
+                tab_info=tab_info,
+                multi_tab=is_multi_tab,
+            )
+
+            existing_fp, existing = self.find_existing_agent_entry(
+                agent_dict=agent,
+                ws_dict=ws,
+                fp=fp,
+                expected_title=group_title,
+                live_pane_ids=live_pane_ids,
+            )
 
             if existing:
                 # If existing entry has a session_id and Herdr did not return one on this tick,
@@ -365,7 +509,7 @@ class ShepherdCoordinator:
                     old_status = existing.get("status")
                     existing["active_pane_id"] = pane_id
                     existing["workspace_id"] = ws_id
-                    existing["tab_id"] = agent.get("tab_id")
+                    existing["tab_id"] = tab_id
                     existing["cwd"] = cwd
                     existing["status"] = "online"
                     existing["last_active_at"] = time.time()
@@ -377,16 +521,19 @@ class ShepherdCoordinator:
                             f"🟢 *[Shepherd]* Agent reconnected in workspace *{ws_label}* (pane `{pane_id}`). Direct link active."
                         )
             else:
-                group_title = f"📁 {ws_label} ({agent_kind.capitalize()})"
-
-                # Safety check: see if a WhatsApp group with this exact title already exists on WhatsApp
+                # Safety check: see if an unassigned WhatsApp group with this exact title already exists on WhatsApp
+                claimed_jids = {
+                    a.get("group_jid")
+                    for a in self.registry.data.get("agents", {}).values()
+                    if a.get("group_jid")
+                }
                 existing_wa_jid = None
                 groups_res = await self.whatsapp.get_groups()
                 if groups_res.get("success"):
                     for g_jid, g_info in groups_res.get("groups", {}).items():
-                        if g_info.get("subject") == group_title:
+                        if g_info.get("subject") == group_title and g_jid not in claimed_jids:
                             existing_wa_jid = g_jid
-                            logger.info(f"Reusing existing WhatsApp group '{group_title}' ({g_jid}) instead of creating duplicate.")
+                            logger.info(f"Reusing existing unassigned WhatsApp group '{group_title}' ({g_jid}) instead of creating duplicate.")
                             break
 
                 if existing_wa_jid:
@@ -408,7 +555,7 @@ class ShepherdCoordinator:
                         "workspace": ws_label,
                         "workspace_id": ws_id,
                         "cwd": cwd,
-                        "tab_id": agent.get("tab_id"),
+                        "tab_id": tab_id,
                         "active_pane_id": pane_id,
                         "agent_kind": agent_kind,
                         "session_id": sess_val,
@@ -422,7 +569,7 @@ class ShepherdCoordinator:
 
                     await self.whatsapp.send_message(
                         group_jid,
-                        f"🐑 *[Shepherd]* Direct line established with *{ws_label} ({agent_kind})*.\n"
+                        f"🐑 *[Shepherd]* Direct line established with *{group_title}*.\n"
                         f"• Workspace: `{cwd}`\n"
                         f"• Pane: `{pane_id}`\n\n"
                         f"Messages sent here route directly to this agent. When you type on your computer, desktop prompts will appear with `[PROMPT]`."

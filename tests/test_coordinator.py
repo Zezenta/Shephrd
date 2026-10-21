@@ -198,6 +198,273 @@ class TestCoordinatorHistorySync(unittest.IsolatedAsyncioTestCase):
             shepherd.coordinator.fetch_recent_history = orig_fetch
 
 
+class TestCoordinatorMultiAgentAndTabs(unittest.IsolatedAsyncioTestCase):
+    def test_generate_agent_group_title(self):
+        coord = ShepherdCoordinator()
+        # Single tab (t1) -> Clean standard name
+        t1 = coord.generate_agent_group_title("demo-app", "agy", tab_id="wK:t1", multi_tab=False)
+        self.assertEqual(t1, "📁 demo-app (Agy)")
+
+        # Tab 2 in multi-tab workspace -> Suffix added
+        t2 = coord.generate_agent_group_title("demo-app", "agy", tab_id="wK:t2", multi_tab=True)
+        self.assertEqual(t2, "📁 demo-app · Tab 2 (Agy)")
+
+        # Custom tab label in multi-tab workspace
+        t3 = coord.generate_agent_group_title(
+            "data-pipeline",
+            "agy",
+            tab_id="w2:t8",
+            tab_info={"number": 8, "label": "analyze"},
+            multi_tab=True,
+        )
+        self.assertEqual(t3, "📁 data-pipeline · analyze (Agy)")
+
+        # Generic numeric label ('3') -> Uses Tab 9
+        t4 = coord.generate_agent_group_title(
+            "data-pipeline",
+            "agy",
+            tab_id="w2:t9",
+            tab_info={"number": 9, "label": "3"},
+            multi_tab=True,
+        )
+        self.assertEqual(t4, "📁 data-pipeline · Tab 9 (Agy)")
+
+        # Title length capped
+        long_name = "a" * 100
+        t_long = coord.generate_agent_group_title(long_name, "agy", tab_id="w1:t1")
+        self.assertLessEqual(len(t_long), 85)
+
+    def test_find_existing_agent_entry_prevents_tab_hijacking(self):
+        coord = ShepherdCoordinator()
+        coord.registry.data = {
+            "agents": {
+                "agy:session_tab1": {
+                    "fingerprint": "agy:session_tab1",
+                    "group_jid": "120363000000000005@g.us",
+                    "group_name": "📁 demo-app (Agy)",
+                    "workspace": "demo-app",
+                    "workspace_id": "wK",
+                    "cwd": "/home/user/Desktop/Coding/demo-app",
+                    "tab_id": "wK:t1",
+                    "active_pane_id": "wK:p1",
+                    "agent_kind": "agy",
+                    "session_id": "session_tab1",
+                    "status": "online",
+                }
+            }
+        }
+
+        # Tab 2 comes in with a different session and different tab/pane
+        agent2 = {
+            "workspace_id": "wK",
+            "tab_id": "wK:t2",
+            "pane_id": "wK:p2",
+            "agent": "agy",
+            "cwd": "/home/user/Desktop/Coding/demo-app",
+            "agent_session": {"value": "session_tab2"},
+        }
+        ws2 = {"workspace_id": "wK", "label": "demo-app"}
+        fp2 = "agy:session_tab2"
+        live_panes = {"wK:p1", "wK:p2"}
+
+        matched_fp, matched_entry = coord.find_existing_agent_entry(
+            agent_dict=agent2,
+            ws_dict=ws2,
+            fp=fp2,
+            expected_title="📁 demo-app · Tab 2 (Agy)",
+            live_pane_ids=live_panes,
+        )
+        # MUST NOT match Tab 1!
+        self.assertIsNone(matched_fp)
+        self.assertIsNone(matched_entry)
+
+    def test_find_existing_agent_entry_reconnects_same_tab(self):
+        coord = ShepherdCoordinator()
+        coord.registry.data = {
+            "agents": {
+                "agy:old_session_tab2": {
+                    "fingerprint": "agy:old_session_tab2",
+                    "group_jid": "120363000000000006@g.us",
+                    "group_name": "📁 demo-app · Tab 2 (Agy)",
+                    "workspace": "demo-app",
+                    "workspace_id": "wK",
+                    "cwd": "/home/user/Desktop/Coding/demo-app",
+                    "tab_id": "wK:t2",
+                    "active_pane_id": "wK:p2",
+                    "agent_kind": "agy",
+                    "session_id": "old_session_tab2",
+                    "status": "online",
+                }
+            }
+        }
+
+        # Agent in Tab 2 restarts and gets new session ID "new_session_tab2"
+        agent2_restarted = {
+            "workspace_id": "wK",
+            "tab_id": "wK:t2",
+            "pane_id": "wK:p2",
+            "agent": "agy",
+            "cwd": "/home/user/Desktop/Coding/demo-app",
+            "agent_session": {"value": "new_session_tab2"},
+        }
+        ws2 = {"workspace_id": "wK", "label": "demo-app"}
+        fp2_new = "agy:new_session_tab2"
+        live_panes = {"wK:p2"}
+
+        matched_fp, matched_entry = coord.find_existing_agent_entry(
+            agent_dict=agent2_restarted,
+            ws_dict=ws2,
+            fp=fp2_new,
+            expected_title="📁 demo-app · Tab 2 (Agy)",
+            live_pane_ids=live_panes,
+        )
+        self.assertEqual(matched_fp, "agy:old_session_tab2")
+        self.assertEqual(matched_entry["group_name"], "📁 demo-app · Tab 2 (Agy)")
+
+    async def test_sync_agents_provisions_separate_groups_for_same_workspace(self):
+        coord = ShepherdCoordinator()
+        coord.registry.data = {"agents": {}}
+        coord.registry.save = lambda: None
+        async def mock_check_bridge():
+            return True
+        coord.check_bridge_health = mock_check_bridge
+
+        # Two agents in the same workspace 'wK'
+        mock_agents = [
+            {
+                "workspace_id": "wK",
+                "tab_id": "wK:t1",
+                "pane_id": "wK:p1",
+                "agent": "agy",
+                "cwd": "/home/user/Desktop/Coding/demo-app",
+                "agent_session": {"value": "sess_1"},
+            },
+            {
+                "workspace_id": "wK",
+                "tab_id": "wK:t2",
+                "pane_id": "wK:p2",
+                "agent": "agy",
+                "cwd": "/home/user/Desktop/Coding/demo-app",
+                "agent_session": {"value": "sess_2"},
+            },
+        ]
+        mock_snapshot = {
+            "workspaces": [{"workspace_id": "wK", "label": "demo-app"}],
+            "tabs": [
+                {"tab_id": "wK:t1", "workspace_id": "wK", "number": 1, "label": "1"},
+                {"tab_id": "wK:t2", "workspace_id": "wK", "number": 2, "label": "2"},
+            ],
+        }
+
+        async def mock_list_agents():
+            return mock_agents
+
+        async def mock_get_snapshot():
+            return mock_snapshot
+
+        coord.herdr.list_agents = mock_list_agents
+        coord.herdr.get_snapshot = mock_get_snapshot
+
+        created_groups = []
+        async def mock_create_group(subject, participants, community_jid):
+            jid = f"group_{len(created_groups) + 1}@g.us"
+            created_groups.append({"subject": subject, "jid": jid})
+            return {"group": {"id": jid}}
+
+        async def mock_get_groups():
+            return {"success": True, "groups": {}}
+
+        async def mock_send(jid, text):
+            return True
+
+        coord.whatsapp.create_community_group = mock_create_group
+        coord.whatsapp.get_groups = mock_get_groups
+        coord.whatsapp.send_message = mock_send
+        async def mock_sync_missing(entry, limit=10):
+            return 0
+        coord.sync_missing_history = mock_sync_missing
+
+        await coord.sync_agents()
+
+        # Both agents must be registered with distinct fingerprints
+        registered = coord.registry.data["agents"]
+        self.assertEqual(len(registered), 2)
+        self.assertIn("agy:sess_1", registered)
+        self.assertIn("agy:sess_2", registered)
+
+        # Distinct WhatsApp groups
+        self.assertNotEqual(registered["agy:sess_1"]["group_jid"], registered["agy:sess_2"]["group_jid"])
+        self.assertEqual(registered["agy:sess_1"]["group_name"], "📁 demo-app (Agy)")
+        self.assertEqual(registered["agy:sess_2"]["group_name"], "📁 demo-app · Tab 2 (Agy)")
+
+    async def test_claimed_whatsapp_group_is_not_reused(self):
+        coord = ShepherdCoordinator()
+        coord.registry.data = {
+            "agents": {
+                "agy:existing": {
+                    "group_jid": "claimed_group@g.us",
+                    "group_name": "📁 workspace (Agy)",
+                }
+            }
+        }
+        coord.registry.save = lambda: None
+        async def mock_check_bridge():
+            return True
+        coord.check_bridge_health = mock_check_bridge
+
+        mock_agents = [
+            {
+                "workspace_id": "w1",
+                "tab_id": "w1:t2",
+                "pane_id": "w1:p2",
+                "agent": "agy",
+                "cwd": "/home/user/Desktop/Coding/workspace",
+                "agent_session": {"value": "sess_new"},
+            }
+        ]
+        mock_snapshot = {
+            "workspaces": [{"workspace_id": "w1", "label": "workspace"}],
+            "tabs": [{"tab_id": "w1:t2", "workspace_id": "w1", "number": 2, "label": "2"}],
+        }
+
+        async def mock_list_agents():
+            return mock_agents
+        async def mock_get_snapshot():
+            return mock_snapshot
+        coord.herdr.list_agents = mock_list_agents
+        coord.herdr.get_snapshot = mock_get_snapshot
+
+        # Bridge reports that claimed_group@g.us exists on WhatsApp
+        async def mock_get_groups():
+            return {
+                "success": True,
+                "groups": {
+                    "claimed_group@g.us": {"subject": "📁 workspace · Tab 2 (Agy)"}
+                }
+            }
+        created = []
+        async def mock_create_group(subject, participants, community_jid):
+            jid = "new_group_created@g.us"
+            created.append(jid)
+            return {"group": {"id": jid}}
+
+        async def mock_send(jid, text):
+            return True
+
+        coord.whatsapp.get_groups = mock_get_groups
+        coord.whatsapp.create_community_group = mock_create_group
+        coord.whatsapp.send_message = mock_send
+        async def mock_sync_missing(entry, limit=10):
+            return 0
+        coord.sync_missing_history = mock_sync_missing
+
+        await coord.sync_agents()
+
+        # Because claimed_group@g.us was already in registry, it MUST NOT be reused!
+        self.assertEqual(len(created), 1)
+        self.assertEqual(coord.registry.data["agents"]["agy:sess_new"]["group_jid"], "new_group_created@g.us")
+
+
 if __name__ == "__main__":
     unittest.main()
 
