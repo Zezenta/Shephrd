@@ -1,4 +1,4 @@
-#!/home/user/.hermes/hermes-agent/venv/bin/python
+#!/usr/bin/env python3
 """
 Shepherd: Herdr-to-WhatsApp Community Multi-Agent Coordinator Daemon
 
@@ -12,6 +12,9 @@ from logging.handlers import RotatingFileHandler
 from aiohttp import web
 
 from shepherd.config import (
+    ALLOWED_SENDER_IDS,
+    COMMUNITY_JID,
+    ENV_FILE,
     WEBHOOK_PORT,
     WEBHOOK_URL,
     SYNC_INTERVAL_SECONDS,
@@ -95,6 +98,13 @@ async def init_app():
 
 async def main():
     logger.info("Starting Shepherd Coordinator...")
+    if not ALLOWED_SENDER_IDS:
+        logger.error(
+            f"No authorized senders configured: every WhatsApp message will be ignored. "
+            f"Set SHEPHERD_USER_PHONE / SHEPHERD_USER_LID in {ENV_FILE}."
+        )
+    if not COMMUNITY_JID:
+        logger.error(f"SHEPHERD_COMMUNITY_JID is not set ({ENV_FILE}); new groups cannot be created.")
 
     try:
         registered = await coordinator.whatsapp.register_webhook(WEBHOOK_URL)

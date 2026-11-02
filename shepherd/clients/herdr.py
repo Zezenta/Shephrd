@@ -8,6 +8,9 @@ import logging
 
 logger = logging.getLogger("shepherd.clients.herdr")
 
+# A session snapshot with many workspaces easily exceeds asyncio's 64 KiB line limit
+SOCKET_READ_LIMIT = 16 * 1024 * 1024
+
 
 class HerdrClient:
     """Client for interacting with Herdr over UNIX domain socket and CLI."""
@@ -17,7 +20,7 @@ class HerdrClient:
 
     async def send_socket_request(self, method: str, params: dict, req_id: str = "shepherd_req") -> dict:
         try:
-            reader, writer = await asyncio.open_unix_connection(self.sock_path)
+            reader, writer = await asyncio.open_unix_connection(self.sock_path, limit=SOCKET_READ_LIMIT)
         except (FileNotFoundError, ConnectionRefusedError, OSError) as e:
             logger.debug(f"Herdr UNIX socket ({self.sock_path}) unavailable: {e}")
             return {}
@@ -32,7 +35,7 @@ class HerdrClient:
                 return {}
             return json.loads(raw_data.decode("utf-8"))
         except Exception as e:
-            logger.debug(f"Socket request {method} error: {e}")
+            logger.warning(f"Socket request {method} error: {e!r}")
             return {}
         finally:
             try:

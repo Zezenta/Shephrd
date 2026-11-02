@@ -14,6 +14,7 @@ logger = logging.getLogger("shepherd.registry")
 class ShepherdRegistry:
     def __init__(self, filepath: str):
         self.filepath = filepath
+        self._last_saved: str | None = None
         self.data = self._load()
 
     def _load(self) -> dict:
@@ -26,12 +27,23 @@ class ShepherdRegistry:
         return {"agents": {}, "community_jid": COMMUNITY_JID}
 
     def save(self):
-        """Saves registry data atomically using a temporary file to avoid corruption."""
+        """Saves registry data atomically using a temporary file to avoid corruption.
+
+        The poll loop calls this many times per tick, so unchanged data is not rewritten.
+        """
+        try:
+            serialized = json.dumps(self.data, indent=2, ensure_ascii=False)
+        except Exception as e:
+            logger.error(f"Failed to serialize registry: {e}")
+            return
+        if serialized == self._last_saved and os.path.exists(self.filepath):
+            return
         tmp_file = f"{self.filepath}.tmp.{os.getpid()}"
         try:
             with open(tmp_file, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, indent=2, ensure_ascii=False)
+                f.write(serialized)
             os.replace(tmp_file, self.filepath)
+            self._last_saved = serialized
         except Exception as e:
             logger.error(f"Failed to save registry: {e}")
             if os.path.exists(tmp_file):

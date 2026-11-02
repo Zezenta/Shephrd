@@ -1,5 +1,34 @@
+import os
+import tempfile
 import unittest
+from unittest import mock
+
+import shepherd.coordinator
 from shepherd.coordinator import ShepherdCoordinator
+
+OWNER = "593999999999"
+_tmpdir = None
+_sender_patch = None
+
+
+def setUpModule():
+    global _tmpdir, _sender_patch
+    _tmpdir = tempfile.TemporaryDirectory()
+    _sender_patch = mock.patch.object(shepherd.coordinator, "ALLOWED_SENDER_IDS", {OWNER})
+    _sender_patch.start()
+
+
+def tearDownModule():
+    _sender_patch.stop()
+    _tmpdir.cleanup()
+
+
+def make_coordinator() -> ShepherdCoordinator:
+    """Coordinator backed by a throwaway registry, never the live shepherd_registry.json."""
+    fd, path = tempfile.mkstemp(suffix=".json", dir=_tmpdir.name)
+    os.close(fd)
+    os.remove(path)
+    return ShepherdCoordinator(registry_file=path)
 
 
 class TestCoordinatorCommands(unittest.TestCase):
@@ -43,10 +72,10 @@ class TestCoordinatorCommands(unittest.TestCase):
         self.assertEqual(ShepherdCoordinator.parse_command("/mode compact"), ("mode", ["compact"]))
         self.assertEqual(ShepherdCoordinator.parse_command("-mode full"), ("mode", ["full"]))
         self.assertEqual(ShepherdCoordinator.parse_command("/sh pytest"), ("sh", ["pytest"]))
-        self.assertEqual(ShepherdCoordinator.parse_command("run git status"), ("run", ["git", "status"]))
+        self.assertEqual(ShepherdCoordinator.parse_command("/run git status"), ("run", ["git", "status"]))
 
     def test_get_metrics(self):
-        coordinator = ShepherdCoordinator()
+        coordinator = make_coordinator()
         m = coordinator.get_metrics()
         self.assertEqual(m["status"], "healthy")
         self.assertIn("uptime_seconds", m)
@@ -62,7 +91,7 @@ class TestCoordinatorCommands(unittest.TestCase):
 
 class TestCoordinatorRoutingSafeguards(unittest.IsolatedAsyncioTestCase):
     async def test_offline_agent_routing_rejection(self):
-        coordinator = ShepherdCoordinator()
+        coordinator = make_coordinator()
         # Mock registry get_by_group_jid
         coordinator.registry.get_by_group_jid = lambda jid: (
             "fp1",
@@ -91,7 +120,7 @@ class TestCoordinatorRoutingSafeguards(unittest.IsolatedAsyncioTestCase):
         self.assertIn("currently offline", sent_messages[0][1])
 
     async def test_mismatched_live_agent_routing_rejection(self):
-        coordinator = ShepherdCoordinator()
+        coordinator = make_coordinator()
         coordinator.registry.get_by_group_jid = lambda jid: (
             "fp_codex",
             {
@@ -127,7 +156,7 @@ class TestCoordinatorRoutingSafeguards(unittest.IsolatedAsyncioTestCase):
 
 class TestCoordinatorHistorySync(unittest.IsolatedAsyncioTestCase):
     async def test_sync_missing_history_dedup_safeguards(self):
-        coordinator = ShepherdCoordinator()
+        coordinator = make_coordinator()
         entry = {
             "group_jid": "120363000000000004@g.us",
             "group_name": "Test Group",
@@ -200,7 +229,7 @@ class TestCoordinatorHistorySync(unittest.IsolatedAsyncioTestCase):
 
 class TestCoordinatorMultiAgentAndTabs(unittest.IsolatedAsyncioTestCase):
     def test_generate_agent_group_title(self):
-        coord = ShepherdCoordinator()
+        coord = make_coordinator()
         # Single tab (t1) -> Clean standard name
         t1 = coord.generate_agent_group_title("demo-app", "agy", tab_id="wK:t1", multi_tab=False)
         self.assertEqual(t1, "📁 demo-app (Agy)")
@@ -235,7 +264,7 @@ class TestCoordinatorMultiAgentAndTabs(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(t_long), 85)
 
     def test_find_existing_agent_entry_prevents_tab_hijacking(self):
-        coord = ShepherdCoordinator()
+        coord = make_coordinator()
         coord.registry.data = {
             "agents": {
                 "agy:session_tab1": {
@@ -279,7 +308,7 @@ class TestCoordinatorMultiAgentAndTabs(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(matched_entry)
 
     def test_find_existing_agent_entry_reconnects_same_tab(self):
-        coord = ShepherdCoordinator()
+        coord = make_coordinator()
         coord.registry.data = {
             "agents": {
                 "agy:old_session_tab2": {
@@ -322,7 +351,7 @@ class TestCoordinatorMultiAgentAndTabs(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(matched_entry["group_name"], "📁 demo-app · Tab 2 (Agy)")
 
     async def test_sync_agents_provisions_separate_groups_for_same_workspace(self):
-        coord = ShepherdCoordinator()
+        coord = make_coordinator()
         coord.registry.data = {"agents": {}}
         coord.registry.save = lambda: None
         async def mock_check_bridge():
@@ -398,7 +427,7 @@ class TestCoordinatorMultiAgentAndTabs(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(registered["agy:sess_2"]["group_name"], "📁 demo-app · Tab 2 (Agy)")
 
     async def test_claimed_whatsapp_group_is_not_reused(self):
-        coord = ShepherdCoordinator()
+        coord = make_coordinator()
         coord.registry.data = {
             "agents": {
                 "agy:existing": {

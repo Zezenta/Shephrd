@@ -1,5 +1,5 @@
 """
-History parsers for Antigravity (Agy) and Codex CLI session logs.
+History parsers for Antigravity (Agy), Codex, Hermes and Claude Code session logs.
 """
 
 from collections import deque
@@ -8,9 +8,34 @@ import json
 import logging
 import os
 import re
+from shepherd.config import CLAUDE_PROJECTS_DIR
 from shepherd.utils import norm_hash
 
 logger = logging.getLogger("shepherd.parsers.history")
+
+# Claude Code stores each session at <projects>/<encoded-cwd>/<session_id>.jsonl
+_claude_path_cache: dict[str, str] = {}
+# Codex rollouts live in dated folders, so finding one needs a recursive glob
+_codex_path_cache: dict[str, str] = {}
+# (agent_kind, session_id, limit) -> (file signature, parsed messages)
+_history_cache: dict[tuple, tuple] = {}
+
+# Assistant stop reasons that mark the final answer of a turn
+# ("tool_use" means the text is just narration before a tool call)
+_CLAUDE_FINAL_STOP_REASONS = ("end_turn", "stop_sequence")
+
+# User entries with these prefixes are CLI plumbing, not prompts typed by a person
+_CLAUDE_NON_PROMPT_PREFIXES = (
+    "<command-name>",
+    "<command-message>",
+    "<local-command",
+    "<task-notification",
+    "<bash-input>",
+    "<bash-stdout>",
+    "<bash-stderr>",
+    "[Request interrupted",
+    "Caveat:",
+)
 
 
 def sanitize_user_input(content: str) -> str:
@@ -35,28 +60,16 @@ def sanitize_user_input(content: str) -> str:
     return text.strip()
 
 
+def _agy_paths(session_id: str) -> tuple[str, str]:
+    base = os.path.expanduser(f"~/.gemini/antigravity-cli/brain/{session_id}/.system_generated/logs")
+    return os.path.join(base, "transcript.jsonl"), os.path.join(base, "transcript_full.jsonl")
+
+
 def get_agy_history(session_id: str, limit: int = 10) -> list[dict]:
     """Retrieves recent conversation history from an Antigravity CLI transcript."""
-    transcript_path = os.path.expanduser(
-        f"~/.gemini/antigravity-cli/brain/{session_id}/.system_generated/logs/transcript.jsonl"
-    )
-    full_path = os.path.expanduser(
-        f"~/.gemini/antigravity-cli/brain/{session_id}/.system_generated/logs/transcript_full.jsonl"
-    )
+    transcript_path, full_path = _agy_paths(session_id)
     if not os.path.exists(transcript_path):
         return []
-
-    def get_full_line(target_idx: int) -> dict:
-        if not os.path.exists(full_path):
-            return {}
-        try:
-            with open(full_path, "r", encoding="utf-8") as f:
-                for i, l in enumerate(f):
-                    if i == target_idx:
-                        return json.loads(l)
-        except Exception:
-            pass
-        return {}
 
     messages = deque(maxlen=limit)
     try:
@@ -72,8 +85,7 @@ def get_agy_history(session_id: str, limit: int = 10) -> list[dict]:
                 step_idx = data.get("step_index", idx)
 
                 if source == "USER_EXPLICIT" and msg_type == "USER_INPUT":
-                    content = data.get("content", "")
-                    text = sanitize_user_input(content)
+                    text = sanitize_user_input(data.get("content", ""))
                     if text:
                         messages.append({
                             "id": f"agy:{session_id}:step_{step_idx}",
@@ -83,33 +95,70 @@ def get_agy_history(session_id: str, limit: int = 10) -> list[dict]:
                         })
 
                 elif source == "MODEL" and msg_type == "PLANNER_RESPONSE":
+                    msg = {"id": f"agy:{session_id}:step_{step_idx}", "role": "agent"}
                     if "content" in data.get("truncated_fields", []):
-                        full_data = get_full_line(idx)
-                        content = full_data.get("content", "")
-                    else:
-                        content = data.get("content", "")
-                    if content and isinstance(content, str):
-                        text = content.strip()
-                        if text:
-                            messages.append({
-                                "id": f"agy:{session_id}:step_{step_idx}",
-                                "role": "agent",
-                                "text": text,
-                                "hash": norm_hash(text),
-                            })
+                        # Full text lives on the same line number of transcript_full.jsonl
+                        msg["_full_idx"] = idx
+                        messages.append(msg)
+                        continue
+                    content = data.get("content", "")
+                    if content and isinstance(content, str) and content.strip():
+                        msg["text"] = content.strip()
+                        msg["hash"] = norm_hash(msg["text"])
+                        messages.append(msg)
     except Exception as e:
         logger.error(f"Failed to read agy transcript {session_id}: {e}")
+        return []
 
-    return list(messages)
+    # Resolve truncated responses with a single pass over the full transcript
+    needed = {m["_full_idx"] for m in messages if "_full_idx" in m}
+    full_lines: dict[int, str] = {}
+    if needed and os.path.exists(full_path):
+        try:
+            last_needed = max(needed)
+            with open(full_path, "r", encoding="utf-8") as f:
+                for i, line in enumerate(f):
+                    if i in needed:
+                        full_lines[i] = line
+                    if i >= last_needed:
+                        break
+        except Exception as e:
+            logger.error(f"Failed to read agy full transcript {session_id}: {e}")
+
+    result = []
+    for m in messages:
+        if "_full_idx" in m:
+            try:
+                content = json.loads(full_lines.get(m.pop("_full_idx"), "{}")).get("content", "")
+            except Exception:
+                content = ""
+            if not (content and isinstance(content, str) and content.strip()):
+                continue
+            m["text"] = content.strip()
+            m["hash"] = norm_hash(m["text"])
+        result.append(m)
+    return result
+
+
+def find_codex_rollout(session_id: str) -> str | None:
+    """Locates the Codex rollout file for a session id (cached; the glob is recursive)."""
+    cached = _codex_path_cache.get(session_id)
+    if cached and os.path.exists(cached):
+        return cached
+    pattern = os.path.expanduser(f"~/.codex/sessions/**/rollout-*{glob.escape(session_id)}*.jsonl")
+    matches = glob.glob(pattern, recursive=True)
+    if not matches:
+        return None
+    path = max(matches, key=os.path.getmtime)
+    _codex_path_cache[session_id] = path
+    return path
 
 
 def get_codex_history(session_id: str, limit: int = 10) -> list[dict]:
     """Retrieves recent conversation history from a Codex session rollout."""
-    pattern = os.path.expanduser(f"~/.codex/sessions/**/rollout-*{session_id}*.jsonl")
-    matches = glob.glob(pattern, recursive=True)
-    if not matches:
+    session_file = find_codex_rollout(session_id)
+    if not session_file:
         return []
-    session_file = matches[0]
 
     messages = deque(maxlen=limit)
     try:
@@ -162,48 +211,212 @@ def get_codex_history(session_id: str, limit: int = 10) -> list[dict]:
 
 
 def get_hermes_history(session_id: str, limit: int = 10) -> list[dict]:
-    """Retrieves recent conversation history from Hermes agent session or logs."""
+    """Retrieves recent conversation history from a Hermes agent session file."""
     history_file = os.path.expanduser(f"~/.hermes/sessions/{session_id}.json")
     if not os.path.exists(history_file):
-        # Fallback to main session registry if present
-        sessions_meta = os.path.expanduser("~/.hermes/sessions/sessions.json")
-        if not os.path.exists(sessions_meta):
-            return []
+        return []
 
     messages = deque(maxlen=limit)
     try:
-        if os.path.exists(history_file):
-            with open(history_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                items = data.get("messages", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
-                for idx, msg in enumerate(items):
-                    role = msg.get("role")
-                    content = msg.get("content", "")
-                    if isinstance(content, list):
-                        text = " ".join(c.get("text", "") for c in content if isinstance(c, dict)).strip()
-                    else:
-                        text = str(content).strip()
+        with open(history_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        items = data.get("messages", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        for idx, msg in enumerate(items):
+            role = msg.get("role")
+            content = msg.get("content", "")
+            if isinstance(content, list):
+                text = " ".join(c.get("text", "") for c in content if isinstance(c, dict)).strip()
+            else:
+                text = str(content).strip()
+            if not text:
+                continue
+            if role in ("user", "human"):
+                clean_text = sanitize_user_input(text)
+                messages.append({
+                    "id": f"hermes:{session_id}:msg_{idx}",
+                    "role": "user",
+                    "text": clean_text,
+                    "hash": norm_hash(clean_text),
+                })
+            elif role in ("assistant", "agent"):
+                messages.append({
+                    "id": f"hermes:{session_id}:msg_{idx}",
+                    "role": "agent",
+                    "text": text,
+                    "hash": norm_hash(text),
+                })
+    except Exception as e:
+        logger.error(f"Failed to read hermes session {session_id}: {e}")
+
+    return list(messages)
+
+
+def find_claude_transcript(session_id: str) -> str | None:
+    """Locates the Claude Code transcript file for a session id."""
+    cached = _claude_path_cache.get(session_id)
+    if cached and os.path.exists(cached):
+        return cached
+    matches = glob.glob(os.path.join(glob.escape(CLAUDE_PROJECTS_DIR), "*", f"{glob.escape(session_id)}.jsonl"))
+    if not matches:
+        return None
+    path = max(matches, key=os.path.getmtime)
+    _claude_path_cache[session_id] = path
+    return path
+
+
+def _claude_user_prompt_text(data: dict) -> str:
+    """Returns the prompt text of a Claude user entry, or '' if it is not a human prompt."""
+    if data.get("isMeta") or data.get("isCompactSummary") or data.get("isVisibleInTranscriptOnly"):
+        return ""
+    origin = data.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") != "human":
+        return ""
+
+    content = (data.get("message") or {}).get("content")
+    if isinstance(content, str):
+        raw = content
+    elif isinstance(content, list):
+        # tool_result blocks are tool output fed back to the model, not user prompts
+        if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return ""
+        raw = "\n".join(
+            b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
+        )
+    else:
+        return ""
+
+    stripped = raw.strip()
+    if not stripped or stripped.startswith(_CLAUDE_NON_PROMPT_PREFIXES):
+        return ""
+    return sanitize_user_input(stripped)
+
+
+def get_claude_history(session_id: str, limit: int = 10) -> list[dict]:
+    """Retrieves recent conversation history from a Claude Code session transcript.
+
+    Only final answers are reported as agent messages; narration written before
+    tool calls is skipped so a turn produces a single WhatsApp reply.
+    """
+    path = find_claude_transcript(session_id)
+    if not path:
+        return []
+
+    messages: list[dict] = []
+    agent_index: dict[str, int] = {}  # message.id -> index in messages
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                # Cheap prefilter: most lines are tool results, snapshots and metadata
+                if '"type":"user"' not in line and '"type":"assistant"' not in line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except Exception:
+                    continue
+                if data.get("isSidechain"):
+                    continue
+
+                entry_type = data.get("type")
+                if entry_type == "user":
+                    text = _claude_user_prompt_text(data)
+                    if text:
+                        messages.append({
+                            "id": f"claude:{session_id}:{data.get('uuid') or norm_hash(text)}",
+                            "role": "user",
+                            "text": text,
+                            "hash": norm_hash(text),
+                        })
+
+                elif entry_type == "assistant":
+                    msg = data.get("message") or {}
+                    if msg.get("stop_reason") not in _CLAUDE_FINAL_STOP_REASONS:
+                        continue
+                    # Placeholders the CLI writes itself (e.g. "No response requested.")
+                    if msg.get("model") == "<synthetic>":
+                        continue
+                    content = msg.get("content")
+                    if not isinstance(content, list):
+                        continue
+                    text = "\n\n".join(
+                        b.get("text", "").strip()
+                        for b in content
+                        if isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip()
+                    )
                     if not text:
                         continue
-                    if role in ("user", "human"):
-                        clean_text = sanitize_user_input(text)
+                    # One API message is written as several lines (one per content block)
+                    msg_id = msg.get("id") or data.get("uuid") or norm_hash(text)
+                    if msg_id in agent_index:
+                        existing = messages[agent_index[msg_id]]
+                        existing["text"] = f"{existing['text']}\n\n{text}"
+                        existing["hash"] = norm_hash(existing["text"])
+                    else:
+                        agent_index[msg_id] = len(messages)
                         messages.append({
-                            "id": f"hermes:{session_id}:msg_{idx}",
-                            "role": "user",
-                            "text": clean_text,
-                            "hash": norm_hash(clean_text),
-                        })
-                    elif role in ("assistant", "agent"):
-                        messages.append({
-                            "id": f"hermes:{session_id}:msg_{idx}",
+                            "id": f"claude:{session_id}:{msg_id}",
                             "role": "agent",
                             "text": text,
                             "hash": norm_hash(text),
                         })
     except Exception as e:
-        logger.error(f"Failed to read hermes session {session_id}: {e}")
+        logger.error(f"Failed to read claude session {session_id}: {e}")
 
-    return list(messages)
+    return messages[-limit:] if limit > 0 else []
+
+
+_PARSERS = {
+    "agy": get_agy_history,
+    "codex": get_codex_history,
+    "hermes": get_hermes_history,
+    "claude": get_claude_history,
+}
+
+
+def history_source_paths(agent_kind: str, session_id: str | None) -> list[str]:
+    """Returns the transcript files that back an agent session's history."""
+    if not session_id:
+        return []
+    if agent_kind == "agy":
+        return list(_agy_paths(session_id))
+    if agent_kind == "codex":
+        p = find_codex_rollout(session_id)
+        return [p] if p else []
+    if agent_kind == "hermes":
+        return [os.path.expanduser(f"~/.hermes/sessions/{session_id}.json")]
+    if agent_kind == "claude":
+        p = find_claude_transcript(session_id)
+        return [p] if p else []
+    return []
+
+
+def _file_signature(paths: list[str]) -> tuple:
+    sig = []
+    for p in paths:
+        try:
+            st = os.stat(p)
+            sig.append((p, st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append((p, None, None))
+    return tuple(sig)
+
+
+def get_session_history(agent_kind: str, session_id: str, limit: int = 10) -> list[dict]:
+    """Parses a session transcript, reusing the last result while the files are unchanged."""
+    parser = _PARSERS.get(agent_kind)
+    if not parser:
+        return []
+    key = (agent_kind, session_id, limit)
+    sig = _file_signature(history_source_paths(agent_kind, session_id))
+    cached = _history_cache.get(key)
+    if cached and cached[0] == sig:
+        result = cached[1]
+    else:
+        result = parser(session_id, limit=limit)
+        if len(_history_cache) > 512:
+            _history_cache.clear()
+        _history_cache[key] = (sig, result)
+    # Callers may annotate messages; never hand out the cached dicts themselves
+    return [dict(m) for m in result]
 
 
 async def fetch_recent_history(
@@ -215,12 +428,8 @@ async def fetch_recent_history(
     limit: int = 10,
 ) -> list[dict]:
     """Fetches up to `limit` recent messages between user and agent."""
-    if agent_kind == "agy" and session_id:
-        return get_agy_history(session_id, limit=limit)
-    elif agent_kind == "codex" and session_id:
-        return get_codex_history(session_id, limit=limit)
-    elif agent_kind == "hermes" and session_id:
-        return get_hermes_history(session_id, limit=limit)
+    if session_id and agent_kind in _PARSERS:
+        return get_session_history(agent_kind, session_id, limit=limit)
 
     # Fallback to terminal output ONLY for untracked raw panes without session ID
     if pane_id and herdr_client and not session_id:
@@ -240,26 +449,11 @@ async def fetch_recent_history(
 
 
 def get_agent_history_mtime(agent_kind: str, session_id: str | None) -> float:
-    """Returns the last modification time of the agent's session transcript file on disk."""
-    if not session_id:
-        return 0.0
-
-    try:
-        if agent_kind == "agy":
-            tp = os.path.expanduser(
-                f"~/.gemini/antigravity-cli/brain/{session_id}/.system_generated/logs/transcript.jsonl"
-            )
-            if os.path.exists(tp):
-                return os.path.getmtime(tp)
-        elif agent_kind == "codex":
-            pattern = os.path.expanduser(f"~/.codex/sessions/**/rollout-*{session_id}*.jsonl")
-            matches = glob.glob(pattern, recursive=True)
-            if matches and os.path.exists(matches[0]):
-                return os.path.getmtime(matches[0])
-        elif agent_kind == "hermes":
-            hf = os.path.expanduser(f"~/.hermes/sessions/{session_id}.json")
-            if os.path.exists(hf):
-                return os.path.getmtime(hf)
-    except Exception as e:
-        logger.debug(f"Error checking history mtime for {agent_kind} {session_id}: {e}")
-    return 0.0
+    """Returns the last modification time of the agent's session transcript file(s) on disk."""
+    latest = 0.0
+    for p in history_source_paths(agent_kind, session_id):
+        try:
+            latest = max(latest, os.path.getmtime(p))
+        except OSError:
+            continue
+    return latest

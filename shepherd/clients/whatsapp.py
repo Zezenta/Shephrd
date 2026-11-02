@@ -27,6 +27,12 @@ class WhatsAppClient:
             await self._session.close()
 
     async def _post_json(self, endpoint: str, body: dict) -> dict:
+        """POSTs JSON to the bridge.
+
+        Error results carry `retryable`: True only when the bridge surely did not
+        act on the request (connection refused, 429, 502-504). A timeout may mean
+        the bridge already sent the message, so retrying it could duplicate it.
+        """
         url = f"{self.base_url}{endpoint}"
         try:
             session = await self.get_session()
@@ -35,10 +41,17 @@ class WhatsAppClient:
                     return await resp.json()
                 text = await resp.text()
                 logger.warning(f"POST {url} returned {resp.status}: {text[:100]}")
-                return {"error": f"HTTP {resp.status}: {text}", "status": resp.status}
+                return {
+                    "error": f"HTTP {resp.status}: {text}",
+                    "status": resp.status,
+                    "retryable": resp.status in (429, 502, 503, 504),
+                }
+        except aiohttp.ClientConnectorError as e:
+            logger.error(f"Bridge unreachable ({url}): {e}")
+            return {"error": str(e), "retryable": True}
         except Exception as e:
-            logger.error(f"HTTP request to bridge failed ({url}): {e}")
-            return {"error": str(e)}
+            logger.error(f"HTTP request to bridge failed ({url}): {e!r}")
+            return {"error": str(e) or repr(e), "retryable": False}
 
     async def _get_json(self, endpoint: str) -> dict:
         url = f"{self.base_url}{endpoint}"
@@ -80,6 +93,10 @@ class WhatsAppClient:
                 if res.get("success"):
                     return True
 
+                if not res.get("retryable"):
+                    logger.warning(f"send_message to {chat_id} failed without safe retry: {res.get('error')}")
+                    return False
+
                 status = res.get("status")
                 # If rate limited (HTTP 429) or bridge busy, apply exponential backoff
                 backoff = 2.0 * (attempt + 1) if status == 429 else 1.0 * (attempt + 1)
@@ -108,12 +125,11 @@ class WhatsAppClient:
         return await self._get_json("/groups")
 
     async def health_check(self) -> bool:
-        """Checks if the WhatsApp Bridge server is alive and responding."""
+        """Checks that the bridge answers and its WhatsApp session is connected."""
         try:
             res = await self._get_json("/health")
-            if res.get("status") in ("ok", "healthy", "connected") or res.get("success") is True or "status" in res:
-                return True
-            return False
         except Exception:
             return False
-
+        if "error" in res:
+            return False
+        return res.get("status") in ("ok", "healthy", "connected") or res.get("success") is True

@@ -29,43 +29,65 @@ def append_synced_ids(
 
 
 def chunk_markdown(text: str, max_chunk: int = 3800) -> list[str]:
-    """Splits a long markdown message into clean chunks, preserving code fences and line breaks."""
+    """Splits a long markdown message into chunks of at most max_chunk characters.
+
+    Code fences cut by a split are closed at the end of one chunk and reopened
+    at the start of the next. Lines longer than the budget are hard-split.
+    """
     if len(text) <= max_chunk:
         return [text]
 
-    chunks = []
-    lines = text.splitlines(keepends=True)
-    current_chunk = []
+    fence_close = "\n```"
+    # Room left for a reopened fence line and the closing fence
+    reserve = min(40, max_chunk // 3)
+    budget = max(1, max_chunk - reserve)
+
+    lines: list[str] = []
+    for line in text.splitlines(keepends=True):
+        while len(line) > budget:
+            lines.append(line[:budget])
+            line = line[budget:]
+        if line:
+            lines.append(line)
+
+    chunks: list[str] = []
+    current: list[str] = []
     current_len = 0
     in_code_block = False
-    code_block_fence = "```"
+    fence = "```"
+
+    def flush():
+        body = "".join(current).strip("\n")
+        if in_code_block:
+            body += fence_close
+        if body.strip():
+            chunks.append(body)
 
     for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("```"):
-            if not in_code_block:
-                in_code_block = True
-                code_block_fence = stripped
-            else:
-                in_code_block = False
-
-        if current_len + len(line) > max_chunk and current_chunk:
-            chunk_str = "".join(current_chunk)
-            if in_code_block:
-                chunk_str += "\n```"
-            chunks.append(chunk_str.strip())
-            current_chunk = []
+        # Always leave room for a closing fence: this line may open a block
+        if current and current_len + len(line) > max_chunk - len(fence_close):
+            flush()
+            current = []
             current_len = 0
             if in_code_block:
-                current_chunk.append(code_block_fence + "\n")
-                current_len = len(code_block_fence) + 1
+                current.append(fence + "\n")
+                current_len = len(fence) + 1
 
-        current_chunk.append(line)
+        current.append(line)
         current_len += len(line)
 
-    if current_chunk:
-        chunk_str = "".join(current_chunk).strip()
-        if chunk_str:
-            chunks.append(chunk_str)
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            if in_code_block:
+                in_code_block = False
+            else:
+                in_code_block = True
+                fence = stripped[:reserve - 2] if len(stripped) > reserve - 2 else stripped
+
+    if current:
+        in_code_block_at_end = in_code_block
+        in_code_block = False  # an unclosed fence in the source stays unclosed
+        flush()
+        in_code_block = in_code_block_at_end
 
     return chunks if chunks else [text]
