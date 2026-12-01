@@ -430,6 +430,7 @@ class CommandHandlers:
             f"_(También sirven los prefijos `-` y `!`, como `-git` o `!read`. Sin prefijo solo se reconocen "
             f"mensajes de una palabra, como `status`, `git` o `clear`, y `history 5` / `logs 50`.)_\n\n"
             f"• `//comando`: envía `/comando` al agente sin que Shepherd lo intercepte (ej. `//clear` en Claude).\n\n"
+            f"🖼️ Las imágenes se agrupan unos segundos y se adjuntan al agente en un solo mensaje, junto con el texto o audio que envíes después. `/stop` y `/clear` descartan las pendientes.\n\n"
             f"🎙️ Las notas de voz se transcriben y se envían como prompt (nunca como comando).\n\n"
             f"Cualquier otro mensaje se enviará directamente como prompt al agente."
         )

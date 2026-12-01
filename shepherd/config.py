@@ -113,6 +113,9 @@ MAX_MESSAGE_CHUNK = int(os.environ.get("SHEPHERD_MAX_CHUNK", 3800))
 TYPING_TIMEOUT_SECONDS = int(os.environ.get("SHEPHERD_TYPING_TIMEOUT", 180))
 SYNC_INTERVAL_SECONDS = float(os.environ.get("SHEPHERD_SYNC_INTERVAL", 2.0))
 
+# Images (and texts sent right after them) are grouped until this many quiet seconds pass
+IMAGE_WAIT_SECONDS = float(os.environ.get("SHEPHERD_IMAGE_WAIT", 5))
+
 # Voice notes: OpenAI is used when a key is set, the local models (in order) otherwise
 OPENAI_API_KEY = (os.environ.get("SHEPHERD_OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
 OPENAI_BASE_URL = os.environ.get("SHEPHERD_OPENAI_BASE_URL", "https://api.openai.com/v1")

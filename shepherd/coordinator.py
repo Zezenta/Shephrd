@@ -12,6 +12,7 @@ from shepherd.config import (
     COMMUNITY_JID,
     IGNORED_CWDS,
     USER_PHONE,
+    IMAGE_WAIT_SECONDS,
     bare_whatsapp_id,
     BRIDGE_BASE_URL,
     HERDR_SOCK_PATH,
@@ -22,8 +23,9 @@ from shepherd.config import (
 )
 from shepherd.commands import COMMAND_METHODS, CommandHandlers
 from shepherd.registry import ShepherdRegistry
-from shepherd.clients.herdr import HerdrClient
+from shepherd.clients.herdr import HerdrClient, image_prompt_text
 from shepherd.clients.whatsapp import WhatsAppClient
+from shepherd.images import ImageBatch, image_caption, image_path, is_image_message, strip_image_markers
 from shepherd.parsers.history import fetch_recent_history, get_agent_history_mtime
 from shepherd.parsers.terminal import (
     is_terminal_idle_prompt,
@@ -56,6 +58,9 @@ PENDING_PROMPT_TTL_SECONDS = 3600
 
 # WhatsApp voice notes ("ptt") and audio files
 VOICE_MEDIA_TYPES = ("ptt", "audio")
+
+# Commands that also drop images still waiting to be sent
+DISCARD_IMAGES_COMMANDS = {"stop", "cancel", "interrupt", "quit", "exit", "clear", "reset"}
 
 # How far back a sync looks for the last message already sent, to recover a backlog
 HISTORY_WINDOW = 200
@@ -166,6 +171,7 @@ class ShepherdCoordinator(CommandHandlers):
         self.herdr_connected = True
         self._bg_tasks: set[asyncio.Task] = set()
         self._prompt_locks: dict[str, asyncio.Lock] = {}  # group_jid -> keeps prompts in order
+        self._image_batches: dict[str, ImageBatch] = {}  # group_jid -> images waiting to be sent
 
     def _spawn(self, coro) -> asyncio.Task:
         """Starts a fire-and-forget task and keeps a reference so it is not garbage collected."""
@@ -176,8 +182,15 @@ class ShepherdCoordinator(CommandHandlers):
 
     async def drain(self, timeout: float):
         """Waits for background work (messages already acknowledged to the bridge) to finish."""
-        if self._bg_tasks:
-            await asyncio.wait(list(self._bg_tasks), timeout=timeout)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while self._bg_tasks and loop.time() < deadline:
+            # Repeated: a running task may start others or receive more images
+            for batch in self._image_batches.values():
+                batch.flush()
+            await asyncio.wait(
+                list(self._bg_tasks), timeout=max(0, deadline - loop.time()), return_when=asyncio.FIRST_COMPLETED
+            )
 
     async def _list_agents(self) -> list[dict] | None:
         """Lists Herdr agents, logging once when Herdr stops or resumes answering."""
@@ -224,6 +237,13 @@ class ShepherdCoordinator(CommandHandlers):
             return msg["id"] in synced_ids
         m_hash = msg.get("hash")
         return bool(m_hash) and (m_hash in synced_ids or f"{msg.get('role')}:{m_hash}" in synced_ids)
+
+    @staticmethod
+    def _prompt_hash(msg: dict) -> str | None:
+        """Hash of a transcript prompt without the "[Image #1]" markers agents add for attachments."""
+        text = msg.get("text") or ""
+        stripped = strip_image_markers(text)
+        return msg.get("hash") if stripped == text.strip() else norm_hash(stripped)
 
     @staticmethod
     def _consume_pending_prompt(entry: dict, m_hash: str | None) -> bool:
@@ -480,7 +500,7 @@ class ShepherdCoordinator(CommandHandlers):
             role = msg.get("role")
             text = (msg.get("text") or "").strip()
             # A prompt sent from WhatsApp shows up in the transcript; don't echo it back
-            if role == "user" and self._consume_pending_prompt(entry, msg.get("hash")):
+            if role == "user" and self._consume_pending_prompt(entry, self._prompt_hash(msg)):
                 mark_synced(msg)
                 continue
 
@@ -819,6 +839,10 @@ class ShepherdCoordinator(CommandHandlers):
             await self._handle_voice_message(chat_id, data)
             return True
 
+        if is_image_message(data):
+            await self._handle_image_message(chat_id, data)
+            return True
+
         # "//cmd" sends "/cmd" straight to the agent (e.g. //clear for Claude's own /clear)
         if body.startswith("//"):
             body = body[1:]
@@ -829,7 +853,18 @@ class ShepherdCoordinator(CommandHandlers):
         if parsed:
             cmd, args = parsed
             self.commands_executed += 1
+            if cmd in DISCARD_IMAGES_COMMANDS:
+                await self._discard_image_batch(chat_id)
             await self.run_command(cmd, chat_id, entry, args)
+            return True
+
+        batch = self._image_batches.get(chat_id)
+        if batch and body.startswith("/"):
+            # A command of the agent itself (/compact): the images go first, on their own
+            batch.flush()
+            await asyncio.wait([batch.task])
+        elif batch:
+            self._extend_batch(batch, text=body)
             return True
 
         async with self._prompt_locks.setdefault(chat_id, asyncio.Lock()):
@@ -849,49 +884,123 @@ class ShepherdCoordinator(CommandHandlers):
         The text is always a prompt, never a Shepherd command: a misheard word must
         not interrupt an agent or change its settings.
         """
+        batch = self._image_batches.get(chat_id)
+        if batch:
+            # Goes together with the images, which wait for the transcription
+            batch.holds += 1
+            text = None
+            try:
+                text = await self._transcribe_voice(chat_id, data)
+            finally:
+                batch.holds -= 1
+                self._extend_batch(batch, text=text)
+            return
+
         # Held while transcribing, so a text sent right after the voice note stays behind it
         async with self._prompt_locks.setdefault(chat_id, asyncio.Lock()):
-            _, entry = self.registry.get_by_group_jid(chat_id)
-            if not entry:
-                return
-            if entry.get("status", "offline") == "offline" or not entry.get("active_pane_id"):
-                await self._reply_offline(chat_id, entry)
-                return
+            text = await self._transcribe_voice(chat_id, data)
+            if text:
+                await self._route_prompt(chat_id, text)
 
-            path = next(iter(data.get("mediaUrls") or []), None)
-            if not path:
-                await self.whatsapp.send_message(
-                    chat_id, "❌ *[Shepherd]* The audio could not be downloaded from WhatsApp. Please send it again."
-                )
-                return
+    async def _transcribe_voice(self, chat_id: str, data: dict) -> str | None:
+        """Text of a voice note, or None after telling the user why there is none."""
+        _, entry = self.registry.get_by_group_jid(chat_id)
+        if not entry:
+            return None
+        if entry.get("status", "offline") == "offline" or not entry.get("active_pane_id"):
+            await self._reply_offline(chat_id, entry)
+            return None
 
-            self._spawn(self.whatsapp.send_typing(chat_id, "composing"))
-            started = time.monotonic()
-            try:
-                transcript = await self.transcriber.transcribe(path)
-            except TranscriptionError as e:
-                logger.error(f"Could not transcribe voice note for {chat_id}: {e}")
-                self._spawn(self.whatsapp.send_typing(chat_id, "paused"))
-                await self.whatsapp.send_message(
-                    chat_id, f"❌ *[Shepherd]* Could not transcribe the audio: {e}. Nothing was sent to the agent."
-                )
-                return
+        path = next(iter(data.get("mediaUrls") or []), None)
+        if not path:
+            await self.whatsapp.send_message(
+                chat_id, "❌ *[Shepherd]* The audio could not be downloaded from WhatsApp. Please send it again."
+            )
+            return None
 
-            # One line: a line break could submit the prompt early in the agent's terminal
-            text = " ".join(transcript.text.split())
-            logger.info(f"Transcribed voice note with {transcript.engine} in {time.monotonic() - started:.1f}s")
-            if not text:
-                self._spawn(self.whatsapp.send_typing(chat_id, "paused"))
-                await self.whatsapp.send_message(
-                    chat_id, "🎙️ *[Shepherd]* No speech detected in the audio. Nothing was sent to the agent."
-                )
-                return
+        self._spawn(self.whatsapp.send_typing(chat_id, "composing"))
+        started = time.monotonic()
+        try:
+            transcript = await self.transcriber.transcribe(path)
+        except TranscriptionError as e:
+            logger.error(f"Could not transcribe voice note for {chat_id}: {e}")
+            self._spawn(self.whatsapp.send_typing(chat_id, "paused"))
+            await self.whatsapp.send_message(
+                chat_id, f"❌ *[Shepherd]* Could not transcribe the audio: {e}. It was not sent to the agent."
+            )
+            return None
 
-            # Shown before routing, so a mishearing is visible and the text is never lost
-            await self._reply(chat_id, f"🎙️ _{transcript.engine}_\n{text}")
-            await self._route_prompt(chat_id, text)
+        # One line: a line break could submit the prompt early in the agent's terminal
+        text = " ".join(transcript.text.split())
+        logger.info(f"Transcribed voice note with {transcript.engine} in {time.monotonic() - started:.1f}s")
+        if not text:
+            self._spawn(self.whatsapp.send_typing(chat_id, "paused"))
+            await self.whatsapp.send_message(
+                chat_id, "🎙️ *[Shepherd]* No speech detected in the audio. It was not sent to the agent."
+            )
+            return None
 
-    async def _route_prompt(self, chat_id: str, body: str):
+        # Shown before routing, so a mishearing is visible and the text is never lost
+        await self._reply(chat_id, f"🎙️ _{transcript.engine}_\n{text}")
+        return text
+
+    async def _handle_image_message(self, chat_id: str, data: dict):
+        """Adds an image to the chat's batch, sent as one prompt after a quiet interval.
+
+        WhatsApp delivers an album as separate messages, so each one restarts the wait.
+        """
+        path = image_path(data)
+        caption = image_caption(data)
+        # No await before this point: images and texts keep their arrival order
+        if path or caption:
+            batch = self._image_batches.get(chat_id)
+            if path and not batch:
+                batch = self._image_batches[chat_id] = ImageBatch()
+                self._extend_batch(batch, text=caption, image=path)
+                batch.task = self._spawn(self._send_image_batch(chat_id, batch))
+                self._spawn(self.whatsapp.send_typing(chat_id, "composing"))
+            elif batch:
+                self._extend_batch(batch, text=caption, image=path)
+        if not path:
+            logger.warning(f"Unusable image for {chat_id} ({data.get('mime')}, {len(data.get('mediaUrls') or [])} files)")
+            await self.whatsapp.send_message(
+                chat_id,
+                "❌ *[Shepherd]* One image could not be downloaded or has an unsupported format "
+                "(JPG, PNG, WebP and GIF work). Please send it again."
+            )
+
+    @staticmethod
+    def _extend_batch(batch: ImageBatch, text: str | None = None, image: str | None = None):
+        if image:
+            batch.images.append(image)
+        if text:
+            batch.texts.append(text)
+        batch.deadline = asyncio.get_running_loop().time() + IMAGE_WAIT_SECONDS
+        batch.wake.set()
+
+    async def _send_image_batch(self, chat_id: str, batch: ImageBatch):
+        await batch.wait_until_ready()
+        if self._image_batches.get(chat_id) is batch:
+            del self._image_batches[chat_id]
+        if not batch.images:
+            return  # discarded
+        try:
+            async with self._prompt_locks.setdefault(chat_id, asyncio.Lock()):
+                await self._route_prompt(chat_id, batch.text, batch.images)
+        except Exception:
+            logger.exception(f"Error sending images to the agent of {chat_id}")
+            await self.whatsapp.send_message(chat_id, "❌ *[Shepherd]* Internal error sending the images. Check `/logs`.")
+
+    async def _discard_image_batch(self, chat_id: str):
+        batch = self._image_batches.pop(chat_id, None)
+        if not batch:
+            return
+        count = len(batch.images)
+        batch.images.clear()
+        batch.flush()
+        await self.whatsapp.send_message(chat_id, f"🗑️ *[Shepherd]* Discarded {count} image(s) waiting to be sent.")
+
+    async def _route_prompt(self, chat_id: str, body: str, images: list[str] | None = None):
         """Delivers a prompt to the agent bound to a group, after checking it is the right one."""
         # Looked up again: the entry may have changed while waiting for an earlier prompt
         _, entry = self.registry.get_by_group_jid(chat_id)
@@ -928,9 +1037,23 @@ class ShepherdCoordinator(CommandHandlers):
             )
             return
 
-        logger.info(f"Routing WhatsApp message from '{chat_id}' to pane '{target_pane}': {body}")
+        if images and live_agent.get("agent_status") == "blocked":
+            await self.whatsapp.send_message(
+                chat_id,
+                f"⚠️ *[Shepherd]* The agent is waiting for an answer, so {len(images)} image(s) were not sent. "
+                f"Answer it first and send them again."
+            )
+            return
+
+        logger.info(
+            f"Routing WhatsApp message from '{chat_id}' to pane '{target_pane}'"
+            f"{f' with {len(images)} image(s)' if images else ''}: {body}"
+        )
 
         clean_body = body.strip()
+        agent_kind = live_agent.get("agent") or expected_kind
+        if images:
+            clean_body = image_prompt_text(agent_kind, images, clean_body)
         self.messages_forwarded += 1
         entry["wa_in_flight"] = True
         entry["awaiting_turn_completion"] = True
@@ -949,8 +1072,13 @@ class ShepherdCoordinator(CommandHandlers):
         # Immediately set writing presence so user sees feedback right away
         self._spawn(self.whatsapp.send_typing(chat_id, "composing"))
 
-        ok = await self.herdr.prompt_agent(target_pane, body)
-        if not ok:
+        if images:
+            ok = await self.herdr.prompt_agent_with_images(target_pane, agent_kind, images, body.strip())
+        else:
+            ok = await self.herdr.prompt_agent(target_pane, body)
+        if ok and images:
+            await self.whatsapp.send_message(chat_id, f"🖼️ _{len(images)} image(s) sent to the agent_")
+        elif not ok:
             logger.error(f"Failed to deliver WhatsApp prompt to pane '{target_pane}'")
             entry["wa_in_flight"] = False
             entry["awaiting_turn_completion"] = False

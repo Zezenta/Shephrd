@@ -12,6 +12,7 @@ herdr-whatsapp/
 │   ├── __init__.py           # Package root
 │   ├── config.py             # Centralized config (JIDs, endpoints, timeouts, env vars)
 │   ├── utils.py              # SHA-256 deduplication hashing & smart markdown chunking
+│   ├── images.py             # Incoming images and their grouping
 │   ├── transcription.py      # Voice notes: OpenAI Whisper with local fallback
 │   ├── transcribe_worker.py  # Local faster-whisper process
 │   ├── registry.py           # Atomic JSON registry persistence
@@ -30,6 +31,7 @@ herdr-whatsapp/
 │   ├── test_coordinator.py
 │   ├── test_herdr_client.py
 │   ├── test_claude_history.py
+│   ├── test_images.py
 │   ├── test_parsers.py
 │   ├── test_registry.py
 │   ├── test_regressions.py
@@ -90,6 +92,10 @@ herdr-whatsapp/
 8. **Voice notes**:
    - A WhatsApp voice note is transcribed, echoed in the group (`🎙️`) and sent to the agent as a prompt. It is never run as a Shepherd command.
    - OpenAI (`whisper-1`) is used when a key is set. Without a key, or if OpenAI fails in any way (network, quota, timeout), the audio is transcribed locally with `faster-whisper`, using models already downloaded: `large-v3-turbo`, then `small`.
+9. **Images**:
+   - Send one or several images: Shepherd waits until 5 quiet seconds pass (`SHEPHERD_IMAGE_WAIT`) and submits them as one prompt, together with captions and any text or voice note sent meanwhile.
+   - Claude Code, Codex and Agy receive them as native attachments, as if pasted in Herdr. Other agents receive the file paths.
+   - `/stop` and `/clear` discard images still waiting. JPG, PNG, WebP and GIF are supported, also when sent as a document.
 
 ---
 
@@ -104,6 +110,7 @@ SHEPHERD_USER_LID=659...@lid               # your LID
 SHEPHERD_ALLOWED_SENDERS=                  # extra authorized senders, comma separated
 SHEPHERD_IGNORED_CWDS=~                    # folders whose agents never get a group
 SHEPHERD_OPENAI_API_KEY=                   # voice notes via OpenAI (falls back to OPENAI_API_KEY)
+SHEPHERD_IMAGE_WAIT=5                      # quiet seconds before sending images
 SHEPHERD_STT_LANGUAGE=                     # e.g. es; empty detects the language
 SHEPHERD_STT_LOCAL_MODELS=large-v3-turbo,small
 SHEPHERD_STT_PROMPT=commit, push, ...      # vocabulary hint for technical words

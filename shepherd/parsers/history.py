@@ -180,7 +180,10 @@ def get_codex_history(session_id: str, limit: int = 10) -> list[dict]:
                 if role == "user":
                     for c in content_list:
                         text = c.get("text", "")
-                        if text.startswith("# AGENTS.md instructions") or text.startswith("<environment_context>"):
+                        # Injected context, and the tags codex writes around each attached image
+                        if text.startswith((
+                            "# AGENTS.md instructions", "<environment_context>", "<image name=", "</image>"
+                        )):
                             continue
                         if text.strip():
                             messages.append({
