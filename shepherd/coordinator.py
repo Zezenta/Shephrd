@@ -13,6 +13,7 @@ from shepherd.config import (
     IGNORED_CWDS,
     USER_PHONE,
     IMAGE_WAIT_SECONDS,
+    SESSION_WAIT_SECONDS,
     bare_whatsapp_id,
     BRIDGE_BASE_URL,
     HERDR_SOCK_PATH,
@@ -55,6 +56,9 @@ BARE_NUMERIC_ARG_COMMANDS = {"history", "logs", "log"}
 
 # Pending WhatsApp prompts not seen in the transcript after this long are forgotten
 PENDING_PROMPT_TTL_SECONDS = 3600
+
+# Agents that report a session id to Herdr some seconds after starting
+SESSION_AGENT_KINDS = {"claude", "agy", "codex", "hermes"}
 
 # WhatsApp voice notes ("ptt") and audio files
 VOICE_MEDIA_TYPES = ("ptt", "audio")
@@ -171,6 +175,7 @@ class ShepherdCoordinator(CommandHandlers):
         self.herdr_connected = True
         self._bg_tasks: set[asyncio.Task] = set()
         self._prompt_locks: dict[str, asyncio.Lock] = {}  # group_jid -> keeps prompts in order
+        self._sessionless_since: dict[tuple[str, str], float] = {}  # (pane_id, kind) -> first seen
         self._image_batches: dict[str, ImageBatch] = {}  # group_jid -> images waiting to be sent
 
     def _spawn(self, coro) -> asyncio.Task:
@@ -545,6 +550,15 @@ class ShepherdCoordinator(CommandHandlers):
 
         return attempted
 
+    def _is_waiting_for_session(self, pane_id: str, agent_kind: str, sess_val: str | None) -> bool:
+        """True while an agent that just started may still report the session that identifies its chat."""
+        key = (pane_id, agent_kind)
+        if sess_val or agent_kind not in SESSION_AGENT_KINDS:
+            self._sessionless_since.pop(key, None)
+            return False
+        first_seen = self._sessionless_since.setdefault(key, time.monotonic())
+        return time.monotonic() - first_seen < SESSION_WAIT_SECONDS
+
     async def sync_agents(self):
         """Discovers running Herdr agents, registers them, and provisions WhatsApp groups without duplication."""
         if time.time() - self.last_bridge_check > 15:
@@ -557,6 +571,9 @@ class ShepherdCoordinator(CommandHandlers):
         workspaces = {w["workspace_id"]: w for w in snapshot.get("workspaces", [])}
         tabs = {t["tab_id"]: t for t in snapshot.get("tabs", [])}
         live_pane_ids = {a.get("pane_id") for a in agents if a.get("pane_id")}
+        # An agent that left its pane starts a new wait if it comes back
+        live_agents = {(a.get("pane_id"), a.get("agent") or "agent") for a in agents}
+        self._sessionless_since = {k: t for k, t in self._sessionless_since.items() if k in live_agents}
 
         # Count tabs and agents per workspace to detect multi-tab setups
         ws_tabs_count = {}
@@ -618,6 +635,15 @@ class ShepherdCoordinator(CommandHandlers):
                 expected_title=group_title,
                 live_pane_ids=live_pane_ids,
             )
+
+            if self._is_waiting_for_session(pane_id, agent_kind, sess_val):
+                attached = (
+                    existing
+                    and existing.get("status") == "online"
+                    and existing.get("active_pane_id") == pane_id
+                )
+                if not attached:
+                    continue
 
             if existing:
                 # If existing entry has a session_id and Herdr did not return one on this tick,

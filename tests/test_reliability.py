@@ -104,6 +104,76 @@ class TestHerdrOutage(_Case):
         self.assertEqual(self.entry["status"], "online")
 
 
+class TestSessionWait(_Case):
+    KEY = "claude:s"
+
+    def setUp(self):
+        super().setUp()
+        agents = self.coord.registry.data["agents"]
+        agents.clear()
+        self.entry.update(fingerprint=self.KEY, tab_id="w15:t1", workspace_id="w15", workspace="proj",
+                          group_name="📁 proj (Claude)", status="offline", active_pane_id=None)
+        agents[self.KEY] = self.entry
+        self.coord.check_bridge_health = AsyncMock()
+        self.coord.whatsapp.get_groups = AsyncMock(return_value={"success": True, "groups": {}})
+        self.coord.whatsapp.create_community_group = AsyncMock(return_value={"group": {"id": "new@g.us"}})
+        self.coord.herdr.get_snapshot = AsyncMock(return_value={
+            "workspaces": [{"workspace_id": "w16", "label": "proj"}],
+            "tabs": [{"tab_id": "w16:t1", "workspace_id": "w16", "number": 1}],
+        })
+
+    async def tick(self, session=None, elapsed=0.0, kind="claude"):
+        agent = {"workspace_id": "w16", "tab_id": "w16:t1", "pane_id": "w16:p1", "agent": kind, "cwd": self.tmp}
+        if session:
+            agent["agent_session"] = {"value": session}
+        self.coord.herdr.list_agents = AsyncMock(return_value=[agent])
+        for key in self.coord._sessionless_since:
+            self.coord._sessionless_since[key] -= elapsed
+        with mock.patch.object(shepherd.coordinator, "fetch_recent_history", AsyncMock(return_value=[])):
+            await self.coord.sync_agents()
+
+    async def test_reopened_workspace_reconnects_without_a_second_group(self):
+        await self.tick()
+        await self.tick(elapsed=7)
+        self.assertEqual((self.sent, self.entry["status"]), ([], "offline"))
+        await self.tick(session="s")
+        self.coord.whatsapp.create_community_group.assert_not_called()
+        self.assertEqual((self.entry["status"], self.entry["active_pane_id"]), ("online", "w16:p1"))
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(list(self.coord.registry.data["agents"]), [self.KEY])
+
+    async def test_sessionless_leftover_of_the_same_tab_is_not_revived(self):
+        key = f"claude:{self.tmp}:w16:t1"
+        leftover = {**self.entry, "group_jid": "old@g.us", "group_name": "📁 proj · p1 (Claude)",
+                    "session_id": None, "tab_id": "w16:t1", "workspace_id": "w16", "fingerprint": key}
+        self.coord.registry.data["agents"][key] = leftover
+        await self.tick()
+        await self.tick(session="s")
+        self.assertEqual((leftover["status"], self.entry["status"]), ("offline", "online"))
+
+    async def test_group_is_created_if_no_session_ever_arrives(self):
+        await self.tick()
+        self.coord.whatsapp.create_community_group.assert_not_called()
+        await self.tick(elapsed=21)
+        self.coord.whatsapp.create_community_group.assert_awaited_once()
+
+    async def test_agents_without_sessions_do_not_wait(self):
+        await self.tick(kind="gemini")
+        self.coord.whatsapp.create_community_group.assert_awaited_once()
+
+    async def test_attached_agent_survives_a_tick_without_session(self):
+        await self.tick(session="s")
+        await self.tick()
+        self.assertEqual((self.entry["status"], self.entry["session_id"]), ("online", "s"))
+        self.assertIn(self.KEY, self.coord.registry.data["agents"])
+
+    async def test_wait_restarts_when_the_agent_restarts(self):
+        await self.tick()
+        self.coord.herdr.list_agents = AsyncMock(return_value=[])
+        await self.coord.sync_agents()
+        self.assertEqual(self.coord._sessionless_since, {})
+
+
 class TestDelivery(_Case):
     async def test_bridge_failures_are_classified(self):
         c = WhatsAppClient("http://x", min_send_interval=0)

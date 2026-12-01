@@ -113,6 +113,10 @@ MAX_MESSAGE_CHUNK = int(os.environ.get("SHEPHERD_MAX_CHUNK", 3800))
 TYPING_TIMEOUT_SECONDS = int(os.environ.get("SHEPHERD_TYPING_TIMEOUT", 180))
 SYNC_INTERVAL_SECONDS = float(os.environ.get("SHEPHERD_SYNC_INTERVAL", 2.0))
 
+# A starting agent reports its session a few seconds late. Until then its chat is unknown,
+# so no group is created or reconnected for it during this time.
+SESSION_WAIT_SECONDS = float(os.environ.get("SHEPHERD_SESSION_WAIT", 20))
+
 # Images (and texts sent right after them) are grouped until this many quiet seconds pass
 IMAGE_WAIT_SECONDS = float(os.environ.get("SHEPHERD_IMAGE_WAIT", 5))
 

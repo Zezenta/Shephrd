@@ -53,6 +53,7 @@ herdr-whatsapp/
    - Agents sharing one tab (split panes) get distinct groups, tagged with the pane (`· p4`).
 2. **Persistent Fingerprinting & Resumption**:
    - Recognizes agent sessions across restarts (`agy`, `codex resume`, `hermes`, `claude`) and reconnects to the same existing chat.
+   - Waits for a starting agent to report its session, so reopening a workspace never creates a second group.
    - Pre-seeds known messages to prevent history replay when restarting sessions.
 3. **Bi-Directional Messaging**:
    - **Phone → Herdr**: Routes messages directly to agent panes via `herdr agent prompt`.
@@ -110,6 +111,7 @@ SHEPHERD_USER_LID=659...@lid               # your LID
 SHEPHERD_ALLOWED_SENDERS=                  # extra authorized senders, comma separated
 SHEPHERD_IGNORED_CWDS=~                    # folders whose agents never get a group
 SHEPHERD_OPENAI_API_KEY=                   # voice notes via OpenAI (falls back to OPENAI_API_KEY)
+SHEPHERD_SESSION_WAIT=20                   # seconds to wait for an agent's session before creating its group
 SHEPHERD_IMAGE_WAIT=5                      # quiet seconds before sending images
 SHEPHERD_STT_LANGUAGE=                     # e.g. es; empty detects the language
 SHEPHERD_STT_LOCAL_MODELS=large-v3-turbo,small
