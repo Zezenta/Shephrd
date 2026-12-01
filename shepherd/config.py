@@ -6,6 +6,8 @@ from a local env file (default ~/.config/herdr/shepherd.env), never from code.
 """
 
 import os
+import secrets
+from urllib.parse import urlencode
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -70,9 +72,62 @@ IGNORED_CWDS = {
 WEBHOOK_PORT = int(os.environ.get("SHEPHERD_WEBHOOK_PORT", 3150))
 WEBHOOK_URL = os.environ.get("SHEPHERD_WEBHOOK_URL", f"http://127.0.0.1:{WEBHOOK_PORT}/webhook")
 
+WEBHOOK_TOKEN_FILE = os.path.expanduser(
+    os.environ.get("SHEPHERD_WEBHOOK_TOKEN_FILE", "~/.config/herdr/shepherd_webhook.token")
+)
+_webhook_token: str | None = None
+
+
+def get_webhook_token() -> str:
+    """Secret the bridge must present to /webhook; generated on first use (mode 0600).
+
+    SHEPHERD_WEBHOOK_TOKEN overrides the file.
+    """
+    global _webhook_token
+    if _webhook_token:
+        return _webhook_token
+    token = os.environ.get("SHEPHERD_WEBHOOK_TOKEN", "").strip()
+    if not token:
+        try:
+            with open(WEBHOOK_TOKEN_FILE, "r", encoding="utf-8") as f:
+                token = f.read().strip()
+        except FileNotFoundError:
+            pass
+    if not token:
+        token = secrets.token_urlsafe(32)
+        os.makedirs(os.path.dirname(WEBHOOK_TOKEN_FILE), exist_ok=True)
+        fd = os.open(WEBHOOK_TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(token + "\n")
+    _webhook_token = token
+    return token
+
+
+def authenticated_webhook_url() -> str:
+    """Webhook URL handed to the bridge. It carries the token, so never log it."""
+    separator = "&" if "?" in WEBHOOK_URL else "?"
+    return f"{WEBHOOK_URL}{separator}{urlencode({'token': get_webhook_token()})}"
+
+
 MAX_MESSAGE_CHUNK = int(os.environ.get("SHEPHERD_MAX_CHUNK", 3800))
 TYPING_TIMEOUT_SECONDS = int(os.environ.get("SHEPHERD_TYPING_TIMEOUT", 180))
 SYNC_INTERVAL_SECONDS = float(os.environ.get("SHEPHERD_SYNC_INTERVAL", 2.0))
+
+# Voice notes: OpenAI is used when a key is set, the local models (in order) otherwise
+OPENAI_API_KEY = (os.environ.get("SHEPHERD_OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
+OPENAI_BASE_URL = os.environ.get("SHEPHERD_OPENAI_BASE_URL", "https://api.openai.com/v1")
+STT_OPENAI_MODEL = os.environ.get("SHEPHERD_STT_OPENAI_MODEL", "whisper-1")
+STT_OPENAI_TIMEOUT_SECONDS = float(os.environ.get("SHEPHERD_STT_OPENAI_TIMEOUT", 60))
+STT_LOCAL_MODELS = [
+    m.strip() for m in os.environ.get("SHEPHERD_STT_LOCAL_MODELS", "large-v3-turbo,small").split(",") if m.strip()
+]
+STT_LOCAL_TIMEOUT_SECONDS = float(os.environ.get("SHEPHERD_STT_LOCAL_TIMEOUT", 600))
+STT_LANGUAGE = os.environ.get("SHEPHERD_STT_LANGUAGE", "").strip()  # e.g. "es"; empty detects it
+# Vocabulary hint, so technical words in a Spanish voice note are spelled correctly
+STT_PROMPT = os.environ.get(
+    "SHEPHERD_STT_PROMPT",
+    "commit, push, pull request, branch, merge, deploy, tests, bug, script, backend, frontend",
+)
 
 LOG_LEVEL = os.environ.get("SHEPHERD_LOG_LEVEL", "INFO").upper()
 LOG_FILE = os.path.expanduser(os.environ.get("SHEPHERD_LOG_FILE", "~/.config/herdr/shepherd.log"))

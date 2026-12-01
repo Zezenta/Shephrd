@@ -1,0 +1,283 @@
+"""Tests for delivery, Herdr outages, key sending and webhook authentication."""
+
+import asyncio
+import os
+import stat
+import tempfile
+import unittest
+from unittest import mock
+from unittest.mock import AsyncMock
+
+from aiohttp.test_utils import TestClient, TestServer
+
+import shepherd.config
+import shepherd.coordinator
+from shepherd.clients.herdr import HerdrClient
+from shepherd.clients.whatsapp import ChunksResult, SendStatus, WhatsAppClient
+from shepherd.commands import COMMAND_METHODS, CommandHandlers
+from shepherd.coordinator import ShepherdCoordinator
+from shepherd.utils import norm_hash
+
+OWNER = "593999999999"
+
+
+def _msg(n, role="agent", text=None):
+    text = text or f"text {n}"
+    return {"id": f"m{n}", "role": role, "text": text, "hash": norm_hash(text)}
+
+
+class _Case(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.coord = ShepherdCoordinator(registry_file=os.path.join(tmp.name, "reg.json"))
+        wa = self.coord.whatsapp
+        wa._min_send_interval = 0
+        wa.send_typing = AsyncMock(return_value=True)
+        self.sent = []
+        self.outcomes = []  # results for upcoming sends; SENT once exhausted
+
+        async def send(jid, text, retries=2):
+            status = self.outcomes.pop(0) if self.outcomes else SendStatus.SENT
+            if status is SendStatus.SENT:
+                self.sent.append(text)
+            return status
+
+        wa.send_message = send
+        patcher = mock.patch.object(shepherd.coordinator, "ALLOWED_SENDER_IDS", {OWNER})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.entry = {
+            "group_jid": "g@g.us", "group_name": "G", "agent_kind": "claude", "session_id": "s", "cwd": self.tmp,
+            "active_pane_id": "w1:p1", "status": "online", "synced_msg_ids": [], "dedup_v2": True,
+        }
+        self.coord.registry.data["agents"]["fp"] = self.entry
+
+    async def sync(self, messages):
+        with mock.patch.object(shepherd.coordinator, "fetch_recent_history", AsyncMock(return_value=messages)):
+            return await self.coord.sync_missing_history(self.entry)
+
+    def wa(self, body):
+        return {"chatId": "g@g.us", "body": body, "senderId": f"{OWNER}@s.whatsapp.net"}
+
+
+class TestHerdrOutage(_Case):
+    async def test_cli_failure_is_unknown_not_empty(self):
+        c = HerdrClient("/nope")
+        for result in [(1, "", "down"), (0, "garbage", ""), (0, "{}", "")]:
+            c._run_cli = AsyncMock(return_value=result)
+            self.assertIsNone(await c.list_agents())
+        c._run_cli = AsyncMock(side_effect=FileNotFoundError)
+        self.assertIsNone(await c.list_agents())
+        c._run_cli = AsyncMock(return_value=(0, '{"result": {"agents": []}}', ""))
+        self.assertEqual(await c.list_agents(), [])
+
+    async def test_hung_cli_is_killed(self):
+        real = asyncio.create_subprocess_exec
+
+        async def hang(*args, **kw):
+            return await real("sleep", "30", **kw)
+
+        with mock.patch("asyncio.create_subprocess_exec", hang):
+            with self.assertRaises(asyncio.TimeoutError):
+                await HerdrClient("/nope")._run_cli("agent", "list", timeout=0.1)
+
+    async def test_outage_keeps_agents_online_and_real_exit_does_not(self):
+        self.coord.check_bridge_health = AsyncMock()
+        self.coord.herdr.list_agents = AsyncMock(return_value=None)
+        await self.coord.sync_agents()
+        await self.coord.poll_agent_terminal_changes()
+        self.assertEqual(self.entry["status"], "online")
+        self.assertEqual(self.sent, [])
+        self.assertFalse(self.coord.get_metrics()["herdr_connected"])
+        self.coord.herdr.list_agents = AsyncMock(return_value=[])
+        await self.coord.poll_agent_terminal_changes()
+        self.assertEqual(self.entry["status"], "offline")
+
+    async def test_prompt_during_outage_is_reported(self):
+        self.coord.herdr.list_agents = AsyncMock(return_value=None)
+        self.coord.herdr.prompt_agent = AsyncMock()
+        await self.coord.handle_whatsapp_message(self.wa("hola"))
+        self.coord.herdr.prompt_agent.assert_not_called()
+        self.assertIn("not responding", self.sent[-1])
+        self.assertEqual(self.entry["status"], "online")
+
+
+class TestDelivery(_Case):
+    async def test_bridge_failures_are_classified(self):
+        c = WhatsAppClient("http://x", min_send_interval=0)
+        cases = [
+            ({"error": "TimeoutError()", "retryable": False}, SendStatus.UNKNOWN),
+            ({"error": "HTTP 500: sendMessage timed out after 60s", "status": 500}, SendStatus.UNKNOWN),
+            ({"error": "HTTP 500: Connection Closed", "status": 500}, SendStatus.NOT_SENT),
+            ({"error": "HTTP 400: bad", "status": 400}, SendStatus.NOT_SENT),
+        ]
+        for response, expected in cases:
+            c._post_json = AsyncMock(return_value=response)
+            self.assertIs(await c.send_message("g", "x"), expected)
+
+    async def test_unknown_outcome_is_never_resent(self):
+        self.outcomes = [SendStatus.UNKNOWN]
+        await self.sync([_msg(1)])
+        await self.sync([_msg(1)])
+        self.assertEqual(self.sent, [])
+        self.assertIn("m1", self.entry["synced_msg_ids"])
+
+    async def test_chunked_message_resumes_where_it_failed(self):
+        text = "\n".join(f"line {i} " + "x" * 90 for i in range(100))
+        expected = shepherd.coordinator.chunk_markdown(text, max_chunk=shepherd.coordinator.MAX_MESSAGE_CHUNK)
+        self.assertGreater(len(expected), 2)
+        self.outcomes = [SendStatus.SENT, SendStatus.NOT_SENT]
+        with mock.patch("shepherd.clients.whatsapp.asyncio.sleep", AsyncMock()):
+            await self.sync([_msg(1, text=text)])
+            self.assertEqual(self.sent, expected[:1])
+            self.coord._send_backoff.clear()
+            await self.sync([_msg(1, text=text)])
+        self.assertEqual(self.sent, expected)
+        self.assertNotIn("partial_send", self.entry)
+
+    async def test_failure_backs_off_and_keeps_order(self):
+        self.outcomes = [SendStatus.NOT_SENT]
+        history = [_msg(1), _msg(2)]
+        await self.sync(history)
+        await self.sync(history)  # still backing off
+        self.assertEqual(self.sent, [])
+        self.coord._send_backoff.clear()
+        await self.sync(history)
+        self.assertEqual(self.sent, ["text 1", "text 2"])
+
+    async def test_progress_is_saved_per_message(self):
+        saved = []
+        self.coord.registry.save = lambda: saved.append(list(self.entry["synced_msg_ids"]))
+        await self.sync([_msg(1), _msg(2)])
+        self.assertIn(["m1"], saved)
+
+    async def test_backlog_after_outage_is_fully_delivered(self):
+        history = [_msg(i) for i in range(60)]
+        self.entry["synced_msg_ids"] = ["m4"]
+        await self.sync(history)
+        self.assertEqual(self.sent, [f"text {i}" for i in range(5, 60)])
+
+    async def test_unsynced_history_without_reference_is_limited(self):
+        await self.sync([_msg(i) for i in range(60)])
+        self.assertEqual(self.sent, [f"text {i}" for i in range(50, 60)])
+
+    async def test_older_gaps_are_not_replayed(self):
+        self.entry["synced_msg_ids"] = ["m58", "m59"]
+        self.assertEqual(await self.sync([_msg(i) for i in range(60)]), 8)
+        self.assertEqual(self.sent[0], "text 50")
+
+    async def test_pending_prompt_does_not_hide_a_failed_backlog(self):
+        history = [_msg(i) for i in range(30)] + [_msg(30, "user", "hola")]
+        self.entry["synced_msg_ids"] = ["m0"]
+        self.entry["pending_wa_prompts"] = [{"hash": norm_hash("hola"), "ts": __import__("time").time()}]
+        self.outcomes = [SendStatus.NOT_SENT]
+        await self.sync(history)
+        self.coord._send_backoff.clear()
+        await self.sync(history)
+        self.assertEqual(self.sent, [f"text {i}" for i in range(1, 30)])
+
+    async def test_fully_truthy_result(self):
+        self.assertTrue(ChunksResult(2, 2))
+        self.assertFalse(ChunksResult(1, 2))
+
+
+class TestCommands(_Case):
+    def test_every_command_has_a_handler(self):
+        for method in COMMAND_METHODS.values():
+            self.assertTrue(asyncio.iscoroutinefunction(getattr(CommandHandlers, method)))
+        self.assertTrue(shepherd.coordinator.BARE_COMMANDS <= shepherd.coordinator.SHEPHERD_COMMANDS)
+
+    async def test_every_command_answers(self):
+        self.coord.herdr.send_keys_agent = AsyncMock(return_value=True)
+        self.coord.herdr.list_agents = AsyncMock(return_value=[])
+        self.coord.herdr.prompt_agent = AsyncMock()
+        args = {"sh": "echo hi", "run": "echo hi", "exec": "echo hi", "keys": "Enter", "key": "Enter", "ctrl": "c", "raw": "x"}
+        for name in COMMAND_METHODS:
+            before = len(self.sent)
+            with mock.patch("shepherd.commands.LOG_FILE", __file__):
+                await self.coord.handle_whatsapp_message(self.wa(f"/{name} {args.get(name, '')}"))
+            self.assertGreater(len(self.sent), before, name)
+        self.coord.herdr.prompt_agent.assert_not_called()
+
+    async def test_keys_are_sent_separately_and_failure_is_reported(self):
+        self.coord.herdr.send_keys_agent = AsyncMock(return_value=True)
+        await self.coord.handle_whatsapp_message(self.wa("/keys C-c Enter"))
+        self.coord.herdr.send_keys_agent.assert_awaited_once_with("w1:p1", "C-c", "Enter")
+        self.coord.herdr.send_keys_agent = AsyncMock(return_value=False)
+        for body in ("/keys Enter", "/stop"):
+            await self.coord.handle_whatsapp_message(self.wa(body))
+            self.assertIn("Could not send", self.sent[-1])
+
+    async def test_prompts_to_one_group_keep_their_order(self):
+        self.coord.herdr.list_agents = AsyncMock(return_value=[{"pane_id": "w1:p1", "agent": "claude"}])
+        order = []
+
+        async def prompt(pane, text):
+            await asyncio.sleep(0.05 if text == "uno" else 0)
+            order.append(text)
+            return True
+
+        self.coord.herdr.prompt_agent = prompt
+        self.assertTrue(self.coord.accept_whatsapp_message(self.wa("uno")))
+        self.assertTrue(self.coord.accept_whatsapp_message(self.wa("dos")))
+        await self.coord.drain(timeout=2)
+        self.assertEqual(order, ["uno", "dos"])
+
+
+class TestWebhookToken(unittest.TestCase):
+    def test_token_is_generated_once_and_private(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sub", "token")
+            with mock.patch.object(shepherd.config, "WEBHOOK_TOKEN_FILE", path), \
+                    mock.patch.object(shepherd.config, "_webhook_token", None), \
+                    mock.patch.dict(os.environ, {"SHEPHERD_WEBHOOK_TOKEN": ""}):
+                token = shepherd.config.get_webhook_token()
+                self.assertGreaterEqual(len(token), 32)
+                self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+                shepherd.config._webhook_token = None
+                self.assertEqual(shepherd.config.get_webhook_token(), token)
+                self.assertIn(f"?token={token}", shepherd.config.authenticated_webhook_url())
+
+
+class TestWebhookEndpoint(_Case):
+    async def asyncSetUp(self):
+        with mock.patch("shepherd.config.LOG_FILE", os.path.join(self.tmp, "daemon.log")), \
+                mock.patch("shepherd.coordinator.ShepherdCoordinator", return_value=self.coord):
+            import importlib
+            import shepherd_daemon
+            self.daemon = importlib.reload(shepherd_daemon)
+        self.daemon.root_logger.handlers.clear()
+        p = mock.patch.object(self.daemon, "get_webhook_token", lambda: "secret")
+        p.start()
+        self.addCleanup(p.stop)
+        self.client = TestClient(TestServer(await self.daemon.init_app()))
+        await self.client.start_server()
+
+    async def asyncTearDown(self):
+        await self.client.close()
+
+    async def test_requires_token(self):
+        self.coord.accept_whatsapp_message = mock.Mock()
+        for url in ("/webhook", "/webhook?token=", "/webhook?token=wrong", "/webhook?token=%C3%B1"):
+            resp = await self.client.post(url, json=self.wa("/sh id"))
+            self.assertEqual(resp.status, 403)
+        self.coord.accept_whatsapp_message.assert_not_called()
+
+    async def test_slow_command_is_acknowledged_at_once(self):
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        resp = await self.client.post("/webhook?token=secret", json=self.wa("/sh sleep 1; echo fin"))
+        self.assertEqual((resp.status, await resp.json()), (200, {"handled": True}))
+        self.assertLess(loop.time() - start, 0.8)
+        await self.coord.drain(timeout=5)
+        self.assertIn("fin", self.sent[-1])
+
+    async def test_unknown_group_is_left_to_hermes(self):
+        resp = await self.client.post("/webhook?token=secret", json={**self.wa("x"), "chatId": "other@g.us"})
+        self.assertEqual(await resp.json(), {"handled": False})
+
+
+if __name__ == "__main__":
+    unittest.main()

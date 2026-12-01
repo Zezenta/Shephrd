@@ -5,7 +5,6 @@ Core Shepherd Coordinator orchestrating Herdr terminal agents and WhatsApp Commu
 import asyncio
 import logging
 import os
-import signal
 import time
 
 from shepherd.config import (
@@ -19,9 +18,9 @@ from shepherd.config import (
     REGISTRY_FILE,
     TYPING_TIMEOUT_SECONDS,
     MAX_MESSAGE_CHUNK,
-    LOG_FILE,
-    WEBHOOK_URL,
+    authenticated_webhook_url,
 )
+from shepherd.commands import COMMAND_METHODS, CommandHandlers
 from shepherd.registry import ShepherdRegistry
 from shepherd.clients.herdr import HerdrClient
 from shepherd.clients.whatsapp import WhatsAppClient
@@ -33,18 +32,13 @@ from shepherd.parsers.terminal import (
     extract_question_dialog,
     extract_latest_response,
 )
+from shepherd.transcription import Transcriber, TranscriptionError
 from shepherd.utils import norm_hash, chunk_markdown, append_synced_ids
 
 logger = logging.getLogger("shepherd.coordinator")
 
 # Every command Shepherd handles itself. Anything else goes to the agent untouched.
-SHEPHERD_COMMANDS = {
-    "stop", "cancel", "interrupt", "quit", "exit",
-    "clear", "reset", "status", "list", "agents",
-    "ping", "help", "history", "git", "diff", "read", "cat", "cwd",
-    "prune", "metrics", "logs", "log", "mute", "unmute", "mode",
-    "sh", "run", "exec", "keys", "key", "ctrl", "raw",
-}
+SHEPHERD_COMMANDS = frozenset(COMMAND_METHODS)
 
 # Commands that also work without a prefix, but only when sent as the whole message
 # ("status", "history 5"). Commands with free-form arguments (sh, read, keys...) always
@@ -59,6 +53,16 @@ BARE_NUMERIC_ARG_COMMANDS = {"history", "logs", "log"}
 
 # Pending WhatsApp prompts not seen in the transcript after this long are forgotten
 PENDING_PROMPT_TTL_SECONDS = 3600
+
+# WhatsApp voice notes ("ptt") and audio files
+VOICE_MEDIA_TYPES = ("ptt", "audio")
+
+# How far back a sync looks for the last message already sent, to recover a backlog
+HISTORY_WINDOW = 200
+
+# Pause before retrying a group whose last send failed (doubles on each failure)
+SEND_BACKOFF_BASE_SECONDS = 15.0
+SEND_BACKOFF_MAX_SECONDS = 300.0
 
 
 def generate_agent_group_title(
@@ -135,7 +139,7 @@ def generate_agent_group_title(
     return title
 
 
-class ShepherdCoordinator:
+class ShepherdCoordinator(CommandHandlers):
     def __init__(
         self,
         registry_file: str = REGISTRY_FILE,
@@ -151,13 +155,17 @@ class ShepherdCoordinator:
         self.last_seen_seq = {}     # pane_id -> seq
         self.last_seen_mtime = {}   # pane_id -> float
         self.last_sync_time = {}    # pane_id -> float
+        self.transcriber = Transcriber()
         self.start_time = time.time()
         self.messages_forwarded = 0
         self.commands_executed = 0
         self.bridge_connected = True
         self.last_bridge_check = 0
         self._group_create_backoff = {}  # fingerprint -> (failures, next_attempt_ts)
+        self._send_backoff = {}  # group_jid -> (failures, next_attempt_ts)
+        self.herdr_connected = True
         self._bg_tasks: set[asyncio.Task] = set()
+        self._prompt_locks: dict[str, asyncio.Lock] = {}  # group_jid -> keeps prompts in order
 
     def _spawn(self, coro) -> asyncio.Task:
         """Starts a fire-and-forget task and keeps a reference so it is not garbage collected."""
@@ -165,6 +173,23 @@ class ShepherdCoordinator:
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
         return task
+
+    async def drain(self, timeout: float):
+        """Waits for background work (messages already acknowledged to the bridge) to finish."""
+        if self._bg_tasks:
+            await asyncio.wait(list(self._bg_tasks), timeout=timeout)
+
+    async def _list_agents(self) -> list[dict] | None:
+        """Lists Herdr agents, logging once when Herdr stops or resumes answering."""
+        agents = await self.herdr.list_agents()
+        connected = agents is not None
+        if connected != self.herdr_connected:
+            self.herdr_connected = connected
+            if connected:
+                logger.info("Herdr is responding again.")
+            else:
+                logger.warning("Herdr is not responding; keeping the last known agent state.")
+        return agents
 
     async def _reply(self, chat_id: str, text: str) -> bool:
         """Sends a reply, splitting it into chunks when it exceeds the WhatsApp limit."""
@@ -261,8 +286,9 @@ class ShepherdCoordinator:
         agents = self.registry.data.get("agents", {})
         online_count = sum(1 for a in agents.values() if a.get("status") == "online")
         return {
-            "status": "healthy" if self.bridge_connected else "degraded",
+            "status": "healthy" if self.bridge_connected and self.herdr_connected else "degraded",
             "bridge_connected": self.bridge_connected,
+            "herdr_connected": self.herdr_connected,
             "uptime_seconds": round(uptime, 2),
             "uptime_human": f"{int(uptime // 3600)}h {int((uptime % 3600) // 60)}m {int(uptime % 60)}s",
             "total_registered_agents": len(agents),
@@ -281,7 +307,7 @@ class ShepherdCoordinator:
                 logger.info("WhatsApp Bridge reconnected! Re-registering webhook...")
                 self.bridge_connected = True
             # Always ensure webhook registration is active in case bridge process restarted in background
-            await self.whatsapp.register_webhook(WEBHOOK_URL)
+            await self.whatsapp.register_webhook(authenticated_webhook_url())
         else:
             if self.bridge_connected:
                 logger.warning("WhatsApp Bridge is unreachable.")
@@ -410,10 +436,26 @@ class ShepherdCoordinator:
         entry["synced_msg_ids"] = append_synced_ids(entry.get("synced_msg_ids", []), to_add, max_bound=1000)
         self.registry.save()
 
+    def _select_missing(self, history: list[dict], synced_ids: set, recent: int) -> list[dict]:
+        """Unsynced messages to deliver: those after the last synced one, plus any among the last `recent`.
+
+        With nothing synced in the window there is no reference point, so only the recent
+        ones are sent instead of dumping the whole transcript into the chat.
+        """
+        last_synced = max((i for i, m in enumerate(history) if self._is_synced(synced_ids, m)), default=None)
+        start = max(0, len(history) - recent)
+        if last_synced is not None:
+            start = min(start, last_synced + 1)
+        return [m for m in history[start:] if not self._is_synced(synced_ids, m)]
+
     async def sync_missing_history(self, entry: dict, limit: int = 10) -> int:
-        """Fetches recent history and sends only missing messages individually to WhatsApp."""
+        """Sends messages missing from WhatsApp, in order. Stops at the first failed send and resumes later."""
         group_jid = entry.get("group_jid")
         if not group_jid:
+            return 0
+
+        failures, next_attempt = self._send_backoff.get(group_jid, (0, 0.0))
+        if time.monotonic() < next_attempt:
             return 0
 
         if not entry.get("dedup_v2"):
@@ -421,39 +463,30 @@ class ShepherdCoordinator:
 
         history = await fetch_recent_history(
             self.herdr, entry.get("agent_kind"), entry.get("session_id"),
-            entry.get("active_pane_id"), extract_latest_response, limit=limit,
+            entry.get("active_pane_id"), extract_latest_response, limit=HISTORY_WINDOW,
         )
-        if not history:
-            return 0
+        missing = self._select_missing(history, set(entry.get("synced_msg_ids", [])), limit)
 
-        synced_ids = set(entry.get("synced_msg_ids", []))
-        missing_messages = []
-        silently_synced = []
-
-        for msg in history:
-            if self._is_synced(synced_ids, msg):
-                continue
-            # A prompt sent from WhatsApp shows up in the transcript; don't echo it back
-            if msg.get("role") == "user" and self._consume_pending_prompt(entry, msg.get("hash")):
-                silently_synced.extend(self._sync_keys(msg))
-                continue
-            missing_messages.append(msg)
-
-        if silently_synced:
-            entry["synced_msg_ids"] = append_synced_ids(entry.get("synced_msg_ids", []), silently_synced, max_bound=1000)
+        def mark_synced(msg: dict):
+            # Saved per message, so a restart in the middle of a batch repeats nothing
+            entry["synced_msg_ids"] = append_synced_ids(
+                entry.get("synced_msg_ids", []), self._sync_keys(msg), max_bound=1000
+            )
+            entry.pop("partial_send", None)
             self.registry.save()
 
-        if not missing_messages:
-            return 0
-
-        logger.info(f"Sending {len(missing_messages)} missing messages individually to WhatsApp ({group_jid})...")
-
-        sent_ids = []
-        for msg in missing_messages:
+        attempted = 0
+        for msg in missing:
             role = msg.get("role")
             text = (msg.get("text") or "").strip()
+            # A prompt sent from WhatsApp shows up in the transcript; don't echo it back
+            if role == "user" and self._consume_pending_prompt(entry, msg.get("hash")):
+                mark_synced(msg)
+                continue
+
+            attempted += 1
             if not text:
-                sent_ids.extend(self._sync_keys(msg))
+                mark_synced(msg)
                 continue
 
             if role == "user":
@@ -463,32 +496,43 @@ class ShepherdCoordinator:
                 formatted = text
                 should_send = not entry.get("muted")
 
-            sent_ok = True
             if should_send:
+                logger.info(f"Sending missing {role} message to WhatsApp ({group_jid})...")
                 chunks = chunk_markdown(formatted, max_chunk=MAX_MESSAGE_CHUNK)
-                sent_ok = await self.whatsapp.send_message_chunks(group_jid, chunks, delay=0.4)
+                # Chunks delivered by an earlier attempt at this same text are not repeated
+                key = {"id": msg.get("id"), "hash": msg.get("hash")}
+                partial = entry.get("partial_send") or {}
+                done = partial.get("done", 0) if partial.get("msg") == key else 0
+                result = await self.whatsapp.send_message_chunks(group_jid, chunks[done:], delay=0.4)
+                if not result:
+                    entry["partial_send"] = {"msg": key, "done": done + getattr(result, "done", 0)}
+                    failures += 1
+                    delay = min(SEND_BACKOFF_MAX_SECONDS, SEND_BACKOFF_BASE_SECONDS * (2 ** min(failures - 1, 10)))
+                    self._send_backoff[group_jid] = (failures, time.monotonic() + delay)
+                    logger.warning(f"Delivery to {group_jid} failed; retrying in {delay:.0f}s.")
+                    self.registry.save()
+                    break
+                failures = 0
+                self._send_backoff.pop(group_jid, None)
 
-            if sent_ok:
-                sent_ids.extend(self._sync_keys(msg))
-                if role == "user":
-                    entry["last_dispatched_prompt"] = text
-                elif role == "agent":
-                    # Turn completion is decided by the poll loop (agent idle + last reply synced);
-                    # an intermediate message must not end the turn or stop the typing indicator.
-                    entry["last_sent_response"] = text
+            if role == "user":
+                entry["last_dispatched_prompt"] = text
+            elif role == "agent":
+                # Turn completion is decided by the poll loop (agent idle + last reply synced);
+                # an intermediate message must not end the turn or stop the typing indicator.
+                entry["last_sent_response"] = text
+            mark_synced(msg)
 
-        if sent_ids:
-            entry["synced_msg_ids"] = append_synced_ids(entry.get("synced_msg_ids", []), sent_ids, max_bound=1000)
-            self.registry.save()
-
-        return len(missing_messages)
+        return attempted
 
     async def sync_agents(self):
         """Discovers running Herdr agents, registers them, and provisions WhatsApp groups without duplication."""
         if time.time() - self.last_bridge_check > 15:
             await self.check_bridge_health()
 
-        agents = await self.herdr.list_agents()
+        agents = await self._list_agents()
+        if agents is None:
+            return
         snapshot = await self.herdr.get_snapshot()
         workspaces = {w["workspace_id"]: w for w in snapshot.get("workspaces", [])}
         tabs = {t["tab_id"]: t for t in snapshot.get("tabs", [])}
@@ -730,6 +774,25 @@ class ShepherdCoordinator:
             return cmd, parts[1:]
         return None
 
+    def accept_whatsapp_message(self, data: dict) -> bool:
+        """Says at once whether Shepherd owns this message, and processes it in the background."""
+        chat_id = data.get("chatId")
+        if not chat_id or not chat_id.endswith("@g.us"):
+            return False
+        if not self.registry.get_by_group_jid(chat_id)[1]:
+            return False
+        self._spawn(self._process_whatsapp_message(chat_id, data))
+        return True
+
+    async def _process_whatsapp_message(self, chat_id: str, data: dict):
+        try:
+            await self.handle_whatsapp_message(data)
+        except Exception:
+            logger.exception(f"Error processing WhatsApp message from {chat_id}")
+            await self.whatsapp.send_message(
+                chat_id, "❌ *[Shepherd]* Internal error processing that message. Check `/logs`."
+            )
+
     async def handle_whatsapp_message(self, data: dict) -> bool:
         """Handles incoming messages sent from WhatsApp into one of the agent groups."""
         chat_id = data.get("chatId")
@@ -741,7 +804,7 @@ class ShepherdCoordinator:
             return False
 
         body = (data.get("body") or "").strip()
-        if not body:
+        if not body and data.get("mediaType") not in VOICE_MEDIA_TYPES:
             return True
 
         if not self.is_authorized_sender(data):
@@ -752,7 +815,9 @@ class ShepherdCoordinator:
             )
             return True
 
-        target_pane = entry.get("active_pane_id")
+        if data.get("mediaType") in VOICE_MEDIA_TYPES:
+            await self._handle_voice_message(chat_id, data)
+            return True
 
         # "//cmd" sends "/cmd" straight to the agent (e.g. //clear for Claude's own /clear)
         if body.startswith("//"):
@@ -764,405 +829,91 @@ class ShepherdCoordinator:
         if parsed:
             cmd, args = parsed
             self.commands_executed += 1
-            if cmd in ("stop", "cancel", "interrupt", "quit", "exit"):
-                logger.info(f"Received stop/interrupt command '{cmd}' for pane {target_pane}")
-                if target_pane:
-                    await self.herdr.send_keys_agent(target_pane, "C-c")
-                entry["wa_in_flight"] = False
-                entry["awaiting_turn_completion"] = False
-                entry["last_typing_sent"] = 0
-                self.registry.save()
+            await self.run_command(cmd, chat_id, entry, args)
+            return True
+
+        async with self._prompt_locks.setdefault(chat_id, asyncio.Lock()):
+            await self._route_prompt(chat_id, body)
+        return True
+
+    async def _reply_offline(self, chat_id: str, entry: dict):
+        await self.whatsapp.send_message(
+            chat_id,
+            f"⚠️ *[Shepherd]* Agent *{entry.get('group_name')}* is currently offline (no active terminal pane attached).\n"
+            f"Start or resume this agent in Herdr to reconnect."
+        )
+
+    async def _handle_voice_message(self, chat_id: str, data: dict):
+        """Transcribes a voice note and sends the text to the agent.
+
+        The text is always a prompt, never a Shepherd command: a misheard word must
+        not interrupt an agent or change its settings.
+        """
+        # Held while transcribing, so a text sent right after the voice note stays behind it
+        async with self._prompt_locks.setdefault(chat_id, asyncio.Lock()):
+            _, entry = self.registry.get_by_group_jid(chat_id)
+            if not entry:
+                return
+            if entry.get("status", "offline") == "offline" or not entry.get("active_pane_id"):
+                await self._reply_offline(chat_id, entry)
+                return
+
+            path = next(iter(data.get("mediaUrls") or []), None)
+            if not path:
+                await self.whatsapp.send_message(
+                    chat_id, "❌ *[Shepherd]* The audio could not be downloaded from WhatsApp. Please send it again."
+                )
+                return
+
+            self._spawn(self.whatsapp.send_typing(chat_id, "composing"))
+            started = time.monotonic()
+            try:
+                transcript = await self.transcriber.transcribe(path)
+            except TranscriptionError as e:
+                logger.error(f"Could not transcribe voice note for {chat_id}: {e}")
                 self._spawn(self.whatsapp.send_typing(chat_id, "paused"))
                 await self.whatsapp.send_message(
-                    chat_id,
-                    f"🛑 *[Shepherd]* Interrupt signal (`Ctrl+C`) sent to agent pane `{target_pane}`."
+                    chat_id, f"❌ *[Shepherd]* Could not transcribe the audio: {e}. Nothing was sent to the agent."
                 )
-                return True
+                return
 
-            elif cmd in ("clear", "reset"):
-                logger.info(f"Received clear/reset command for pane {target_pane}")
-                entry["wa_in_flight"] = False
-                entry["awaiting_turn_completion"] = False
-                entry["last_typing_sent"] = 0
-                self.registry.save()
+            # One line: a line break could submit the prompt early in the agent's terminal
+            text = " ".join(transcript.text.split())
+            logger.info(f"Transcribed voice note with {transcript.engine} in {time.monotonic() - started:.1f}s")
+            if not text:
                 self._spawn(self.whatsapp.send_typing(chat_id, "paused"))
                 await self.whatsapp.send_message(
-                    chat_id,
-                    f"🧹 *[Shepherd]* State reset for pane `{target_pane}`. In-flight flags and typing status cleared."
+                    chat_id, "🎙️ *[Shepherd]* No speech detected in the audio. Nothing was sent to the agent."
                 )
-                return True
+                return
 
-            elif cmd == "history":
-                limit = 5
-                if args and args[0].isdigit():
-                    limit = max(1, min(int(args[0]), 20))
+            # Shown before routing, so a mishearing is visible and the text is never lost
+            await self._reply(chat_id, f"🎙️ _{transcript.engine}_\n{text}")
+            await self._route_prompt(chat_id, text)
 
-                logger.info(f"Received history command (limit={limit}) for pane {target_pane}")
-                agent_kind = entry.get("agent_kind")
-                session_id = entry.get("session_id")
-                history = await fetch_recent_history(
-                    self.herdr, agent_kind, session_id, target_pane, extract_latest_response, limit=limit
-                )
-                if not history:
-                    await self.whatsapp.send_message(chat_id, "📜 *[Shepherd]* No recent history found for this session.")
-                else:
-                    lines = [f"📜 *[Recent History ({len(history)} messages)]*"]
-                    for msg in history:
-                        role_tag = "👤 *User*" if msg.get("role") == "user" else "🤖 *Agent*"
-                        content = msg.get("text", "").strip()
-                        if len(content) > 300:
-                            content = content[:300] + "..."
-                        lines.append(f"\n{role_tag}:\n{content}")
-                    await self._reply(chat_id, "\n".join(lines))
-                return True
-
-            elif cmd in ("keys", "key", "ctrl", "raw"):
-                if not args:
-                    await self.whatsapp.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/keys <key>` (e.g. `/keys C-c` or `/ctrl c`)")
-                    return True
-                keys_to_send = " ".join(args)
-                if cmd == "ctrl" and len(args) == 1 and len(args[0]) == 1:
-                    keys_to_send = f"C-{args[0]}"
-                if target_pane:
-                    await self.herdr.send_keys_agent(target_pane, keys_to_send)
-                    await self.whatsapp.send_message(
-                        chat_id,
-                        f"⌨️ *[Shepherd]* Sent key(s) `{keys_to_send}` to agent pane `{target_pane}`."
-                    )
-                return True
-
-            elif cmd == "status":
-                ws_name = entry.get("workspace") or "unknown"
-                agent_kind = entry.get("agent_kind") or "agent"
-                status = entry.get("status") or "unknown"
-                sess_id = entry.get("session_id") or "N/A"
-                cwd = entry.get("cwd") or "N/A"
-                in_flight = "Yes" if entry.get("wa_in_flight") or entry.get("awaiting_turn_completion") else "No"
-                synced_count = len(entry.get("synced_msg_ids", []))
-                muted_str = "Yes 🔕" if entry.get("muted") else "No 🔔"
-                mode_str = entry.get("notification_mode", "full")
-                msg = (
-                    f"📊 *[Shepherd Status]*\n"
-                    f"• *Workspace:* {ws_name}\n"
-                    f"• *Agent:* {agent_kind}\n"
-                    f"• *Pane:* `{target_pane}`\n"
-                    f"• *Status:* {status}\n"
-                    f"• *Muted:* {muted_str}\n"
-                    f"• *Mode:* {mode_str}\n"
-                    f"• *In-Flight / Busy:* {in_flight}\n"
-                    f"• *Synced Msgs:* {synced_count}\n"
-                    f"• *Session:* `{sess_id}`\n"
-                    f"• *Path:* `{cwd}`"
-                )
-                await self.whatsapp.send_message(chat_id, msg)
-                return True
-
-            elif cmd == "mute":
-                entry["muted"] = True
-                self.registry.save()
-                await self.whatsapp.send_message(
-                    chat_id,
-                    "🔕 *[Shepherd]* Agent muted. Turn broadcasts paused. You will still receive [Approval Needed] prompts."
-                )
-                return True
-
-            elif cmd == "unmute":
-                entry["muted"] = False
-                self.registry.save()
-                await self.whatsapp.send_message(
-                    chat_id,
-                    "🔔 *[Shepherd]* Agent unmuted. Normal message broadcasts resumed."
-                )
-                return True
-
-            elif cmd == "mode":
-                current_mode = entry.get("notification_mode", "full")
-                if args and args[0].lower() in ("compact", "full"):
-                    new_mode = args[0].lower()
-                    entry["notification_mode"] = new_mode
-                    self.registry.save()
-                    if new_mode == "compact":
-                        await self.whatsapp.send_message(
-                            chat_id,
-                            "🎛️ *[Shepherd Mode]* Notification mode set to *compact* (desktop prompt echoes disabled; only final turn completions will be sent)."
-                        )
-                    else:
-                        await self.whatsapp.send_message(
-                            chat_id,
-                            "🎛️ *[Shepherd Mode]* Notification mode set to *full* (all desktop prompts and turn completions will be sent)."
-                        )
-                else:
-                    await self.whatsapp.send_message(
-                        chat_id,
-                        f"🎛️ *[Shepherd Mode]* Current mode: *{current_mode}*. Usage: `/mode compact` or `/mode full`."
-                    )
-                return True
-
-            elif cmd in ("list", "agents"):
-                agents = await self.herdr.list_agents()
-                if not agents:
-                    await self.whatsapp.send_message(chat_id, "📋 *[Shepherd]* No active Herdr agents detected.")
-                else:
-                    lines = ["📋 *[Active Herdr Agents]*"]
-                    for a in agents:
-                        p = a.get("pane_id", "?")
-                        k = a.get("agent", "agent")
-                        s = a.get("agent_status", "unknown")
-                        d = os.path.basename(a.get("cwd", "")) or "root"
-                        lines.append(f"• `{p}` | *{d}* ({k}) — `{s}`")
-                    await self._reply(chat_id, "\n".join(lines))
-                return True
-
-            elif cmd in ("git", "diff"):
-                cwd = entry.get("cwd") or os.getcwd()
-                if not os.path.exists(cwd):
-                    await self.whatsapp.send_message(chat_id, f"⚠️ *[Shepherd]* Working directory `{cwd}` does not exist.")
-                    return True
-
-                subcmd = ["status", "-s"]
-                if cmd == "diff" or (args and args[0] == "diff"):
-                    subcmd = ["diff", "--stat"]
-
-                try:
-                    proc = await asyncio.create_subprocess_exec(
-                        "git", *subcmd,
-                        cwd=cwd,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                    )
-                    stdout, stderr = await proc.communicate()
-                    out = stdout.decode("utf-8", errors="replace").strip()
-                    err = stderr.decode("utf-8", errors="replace").strip()
-
-                    if proc.returncode != 0:
-                        await self.whatsapp.send_message(chat_id, f"⚠️ *[Git Error]*\n`{err or 'Failed to run git'}`")
-                    elif not out:
-                        await self.whatsapp.send_message(chat_id, f"🌿 *[Git]* Working tree is clean (no uncommitted changes).")
-                    else:
-                        title = "📊 *[Git Diff Summary]*" if "diff" in subcmd else "🌿 *[Git Status]*"
-                        await self.whatsapp.send_message(chat_id, f"{title}\n```\n{out[:2500]}\n```")
-                except Exception as e:
-                    await self.whatsapp.send_message(chat_id, f"⚠️ *[Git Error]*: {e}")
-                return True
-
-            elif cmd in ("read", "cat"):
-                if not args:
-                    await self.whatsapp.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/read <filename>` (e.g. `/read README.md`)")
-                    return True
-
-                cwd = entry.get("cwd")
-                if not cwd or not os.path.isdir(cwd):
-                    await self.whatsapp.send_message(chat_id, f"⚠️ *[Shepherd]* Working directory `{cwd}` does not exist.")
-                    return True
-                rel_path = " ".join(args).strip()
-                root = os.path.realpath(cwd)
-                target_path = os.path.realpath(os.path.join(root, os.path.expanduser(rel_path)))
-                # Only files inside the agent's workspace (symlinks resolved) can be read
-                if os.path.commonpath([root, target_path]) != root:
-                    await self.whatsapp.send_message(
-                        chat_id, f"⛔ *[Shepherd]* `{rel_path}` is outside the workspace `{cwd}`."
-                    )
-                    return True
-
-                if not os.path.exists(target_path):
-                    await self.whatsapp.send_message(chat_id, f"❌ *[Shepherd]* File not found: `{rel_path}`")
-                    return True
-
-                if os.path.isdir(target_path):
-                    entries = os.listdir(target_path)[:30]
-                    dir_list = "\n".join(f"• {e}/" if os.path.isdir(os.path.join(target_path, e)) else f"• {e}" for e in entries)
-                    await self.whatsapp.send_message(chat_id, f"📁 *[Directory Contents ({rel_path})]*\n{dir_list}")
-                    return True
-
-                try:
-                    with open(target_path, "r", encoding="utf-8", errors="replace") as f:
-                        lines = [f.readline() for _ in range(60)]
-                        content = "".join(lines).strip()
-                        if not content:
-                            content = "_(File is empty)_"
-                        elif len(content) > 3000:
-                            content = content[:3000] + "\n... (truncated)"
-                    ext = os.path.splitext(target_path)[1].lstrip(".") or ""
-                    msg = f"📄 *[{os.path.basename(target_path)}]*\n```{ext}\n{content}\n```"
-                    await self.whatsapp.send_message(chat_id, msg)
-                except Exception as e:
-                    await self.whatsapp.send_message(chat_id, f"⚠️ *[File Read Error]*: {e}")
-                return True
-
-            elif cmd == "cwd":
-                cwd = entry.get("cwd") or "N/A"
-                ws = entry.get("workspace") or "N/A"
-                await self.whatsapp.send_message(chat_id, f"📁 *[Workspace Directory]*\n• *Name:* {ws}\n• *Path:* `{cwd}`")
-                return True
-
-            elif cmd == "prune":
-                hours = 72.0
-                if args:
-                    try:
-                        hours = max(1.0, float(args[0]))
-                    except ValueError:
-                        pass
-                pruned = self.registry.prune_stale_agents(max_offline_hours=hours)
-                await self.whatsapp.send_message(
-                    chat_id,
-                    f"🧹 *[Shepherd Prune]* Removed {pruned} stale offline agent session(s) (inactive > {hours:.1f}h)."
-                )
-                return True
-
-            elif cmd == "metrics":
-                m = self.get_metrics()
-                msg = (
-                    f"📈 *[Shepherd Metrics]*\n"
-                    f"• *Status:* {m['status']}\n"
-                    f"• *Uptime:* {m['uptime_human']}\n"
-                    f"• *Agents:* {m['online_agents']} online / {m['offline_agents']} offline ({m['total_registered_agents']} total)\n"
-                    f"• *Commands Executed:* {m['commands_executed']}\n"
-                    f"• *Messages Forwarded:* {m['messages_forwarded']}"
-                )
-                await self.whatsapp.send_message(chat_id, msg)
-                return True
-
-            elif cmd in ("logs", "log"):
-                limit = 20
-                if args and args[0].isdigit():
-                    limit = max(5, min(int(args[0]), 100))
-
-                log_lines = []
-                if os.path.exists(LOG_FILE):
-                    try:
-                        with open(LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
-                            all_lines = f.readlines()
-                            log_lines = [l.rstrip() for l in all_lines[-limit:]]
-                    except Exception as e:
-                        logger.error(f"Failed to read log file {LOG_FILE}: {e}")
-
-                if not log_lines:
-                    try:
-                        proc = await asyncio.create_subprocess_exec(
-                            "journalctl", "--user", "-u", "shepherd.service", "-n", str(limit), "--no-pager",
-                            stdout=asyncio.subprocess.PIPE,
-                            stderr=asyncio.subprocess.PIPE,
-                        )
-                        stdout, _ = await proc.communicate()
-                        out = stdout.decode("utf-8", errors="replace").strip()
-                        if out:
-                            log_lines = out.splitlines()
-                    except Exception:
-                        pass
-
-                if not log_lines:
-                    await self.whatsapp.send_message(chat_id, "📜 *[Shepherd Logs]* No log entries available.")
-                else:
-                    joined = "\n".join(log_lines)
-                    if len(joined) > 3500:
-                        joined = joined[-3500:]
-                    await self.whatsapp.send_message(
-                        chat_id,
-                        f"📜 *[Shepherd Daemon Logs (last {len(log_lines)} lines)]*\n```\n{joined}\n```"
-                    )
-                return True
-
-            elif cmd == "ping":
-                await self.whatsapp.send_message(chat_id, "🏓 *[Shepherd]* Pong! Daemon & bridge connection alive.")
-                return True
-
-            elif cmd in ("sh", "run", "exec"):
-                if not args:
-                    await self.whatsapp.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/sh <command>` (e.g. `/sh pytest` or `/sh git log -n 3`)")
-                    return True
-
-                cmd_str = " ".join(args).strip()
-                cwd = entry.get("cwd") or os.getcwd()
-                if not os.path.exists(cwd):
-                    await self.whatsapp.send_message(chat_id, f"⚠️ *[Shepherd]* Working directory `{cwd}` does not exist.")
-                    return True
-
-                logger.info(f"Executing remote shell command in {cwd}: {cmd_str}")
-                try:
-                    proc = await asyncio.create_subprocess_shell(
-                        cmd_str,
-                        cwd=cwd,
-                        stdin=asyncio.subprocess.DEVNULL,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        start_new_session=True,  # own process group, so a timeout kills children too
-                    )
-                    try:
-                        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=20.0)
-                    except asyncio.TimeoutError:
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                        await proc.wait()
-                        await self.whatsapp.send_message(chat_id, f"⏱️ *[Command Timed Out]* `/sh {cmd_str}` exceeded 20s timeout.")
-                        return True
-
-                    out = stdout.decode("utf-8", errors="replace").strip()
-                    err = stderr.decode("utf-8", errors="replace").strip()
-                    code = proc.returncode
-
-                    result_lines = []
-                    if out:
-                        result_lines.append(out)
-                    if err:
-                        result_lines.append(f"[STDERR]\n{err}")
-                    if not result_lines:
-                        result_lines.append("_(Command completed with empty output)_")
-
-                    full_output = "\n".join(result_lines)
-                    if len(full_output) > 3200:
-                        full_output = full_output[:3200] + "\n... (truncated)"
-
-                    icon = "✅" if code == 0 else "❌"
-                    reply = f"{icon} *[Shell: `{cmd_str}` (exit {code})]*\n```bash\n{full_output}\n```"
-                    await self.whatsapp.send_message(chat_id, reply)
-                except Exception as e:
-                    await self.whatsapp.send_message(chat_id, f"⚠️ *[Shell Error]*: {e}")
-                return True
-
-            elif cmd == "help":
-                msg = (
-                    f"ℹ️ *[Shepherd Commands]*\n\n"
-                    f"• `/stop` o `/quit`: Interrumpe la acción actual del agente (Ctrl+C).\n"
-                    f"• `/clear`: Limpia el estado de escritura y banderas en espera.\n"
-                    f"• `/status`: Muestra el estado del agente, pane, modo y sesión.\n"
-                    f"• `/mute` o `/unmute`: Silencia o activa las alertas automáticas del agente.\n"
-                    f"• `/mode [compact|full]`: Configura el modo de notificaciones.\n"
-                    f"• `/sh <comando>`: Ejecuta un comando de shell en el workspace con timeout.\n"
-                    f"• `/history [N]`: Muestra los últimos N mensajes de la sesión.\n"
-                    f"• `/git` o `/diff`: Muestra el status o diff de git en el workspace.\n"
-                    f"• `/read <archivo>`: Lee las primeras líneas de un archivo del workspace.\n"
-                    f"• `/cwd`: Muestra la ruta actual del workspace del agente.\n"
-                    f"• `/prune [horas]`: Limpia sesiones inactivas antiguas del registro.\n"
-                    f"• `/metrics`: Muestra estadísticas de uptime y mensajes.\n"
-                    f"• `/logs [N]`: Muestra las últimas N líneas del log del daemon.\n"
-                    f"• `/keys <tecla>` o `/ctrl <letra>`: Envía teclas de control al terminal.\n"
-                    f"• `/list`: Lista todos los agentes y panes activos en Herdr.\n"
-                    f"• `/ping`: Verifica conectividad con el daemon.\n"
-                    f"• `/help`: Muestra este mensaje de ayuda.\n\n"
-                    f"_(También sirven los prefijos `-` y `!`, como `-git` o `!read`. Sin prefijo solo se reconocen "
-                    f"mensajes de una palabra, como `status`, `git` o `clear`, y `history 5` / `logs 50`.)_\n\n"
-                    f"• `//comando`: envía `/comando` al agente sin que Shepherd lo intercepte (ej. `//clear` en Claude).\n\n"
-                    f"Cualquier otro mensaje se enviará directamente como prompt al agente."
-                )
-                await self.whatsapp.send_message(chat_id, msg)
-                return True
+    async def _route_prompt(self, chat_id: str, body: str):
+        """Delivers a prompt to the agent bound to a group, after checking it is the right one."""
+        # Looked up again: the entry may have changed while waiting for an earlier prompt
+        _, entry = self.registry.get_by_group_jid(chat_id)
+        if not entry:
+            return
+        target_pane = entry.get("active_pane_id")
 
         # Verify if entry is offline or has no active pane
         entry_status = entry.get("status", "offline")
         expected_kind = entry.get("agent_kind")
 
         if entry_status == "offline" or not target_pane:
-            await self.whatsapp.send_message(
-                chat_id,
-                f"⚠️ *[Shepherd]* Agent *{entry.get('group_name')}* is currently offline (no active terminal pane attached).\n"
-                f"Start or resume this agent in Herdr to reconnect."
-            )
-            return True
+            await self._reply_offline(chat_id, entry)
+            return
 
         # Safety check: verify live agent in target_pane matches expected agent_kind
-        agents = await self.herdr.list_agents()
+        agents = await self._list_agents()
+        if agents is None:
+            await self.whatsapp.send_message(
+                chat_id, "⚠️ *[Shepherd]* Herdr is not responding. The prompt was not sent; try again shortly."
+            )
+            return
         live_agent = next((a for a in agents if a.get("pane_id") == target_pane), None)
         if not live_agent or (expected_kind and live_agent.get("agent") and live_agent.get("agent") != expected_kind):
             entry["status"] = "offline"
@@ -1175,7 +926,7 @@ class ShepherdCoordinator:
                 f"(currently running: *{running_what}*).\n"
                 f"Prompt was not sent to prevent misrouting."
             )
-            return True
+            return
 
         logger.info(f"Routing WhatsApp message from '{chat_id}' to pane '{target_pane}': {body}")
 
@@ -1213,11 +964,11 @@ class ShepherdCoordinator:
                 f"Check the agent in Herdr and try again."
             )
 
-        return True
-
     async def poll_agent_terminal_changes(self):
         """Polls active agent panes in Herdr for state transitions, questions, and completions."""
-        agents = await self.herdr.list_agents()
+        agents = await self._list_agents()
+        if agents is None:
+            return  # unknown state: do not mark anyone offline
         active_pane_ids = set()
         live_pane_kinds = {}
 

@@ -11,6 +11,9 @@ logger = logging.getLogger("shepherd.clients.herdr")
 # A session snapshot with many workspaces easily exceeds asyncio's 64 KiB line limit
 SOCKET_READ_LIMIT = 16 * 1024 * 1024
 
+# A hung CLI call must not freeze the poll loop
+CLI_TIMEOUT_SECONDS = 10.0
+
 
 class HerdrClient:
     """Client for interacting with Herdr over UNIX domain socket and CLI."""
@@ -48,21 +51,39 @@ class HerdrClient:
         res = await self.send_socket_request("session.snapshot", {})
         return res.get("result", {}).get("snapshot", {})
 
-    async def list_agents(self) -> list[dict]:
+    async def _run_cli(self, *args: str, timeout: float = CLI_TIMEOUT_SECONDS) -> tuple[int, str, str]:
+        """Runs `herdr <args>` and returns (exit code, stdout, stderr)."""
+        proc = await asyncio.create_subprocess_exec(
+            "herdr", *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
         try:
-            proc = await asyncio.create_subprocess_exec(
-                "herdr", "agent", "list",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, _ = await proc.communicate()
-            if proc.returncode != 0:
-                return []
-            data = json.loads(stdout.decode("utf-8"))
-            return data.get("result", {}).get("agents", [])
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+            raise
+        return proc.returncode, stdout.decode("utf-8", errors="replace"), stderr.decode("utf-8", errors="replace")
+
+    async def list_agents(self) -> list[dict] | None:
+        """Returns the running agents, or None when Herdr could not be queried.
+
+        None (unknown) must not be treated as an empty list (no agents running).
+        """
+        try:
+            code, out, err = await self._run_cli("agent", "list")
+            if code != 0:
+                logger.debug(f"herdr agent list exited with {code}: {err.strip()[:200]}")
+                return None
+            agents = json.loads(out)["result"]["agents"]
+            return agents if isinstance(agents, list) else None
         except Exception as e:
-            logger.debug(f"herdr agent list failed: {e}")
-            return []
+            logger.debug(f"herdr agent list failed: {e!r}")
+            return None
 
     async def prompt_agent(self, target: str, text: str) -> bool:
         """Sends text to agent pane via herdr agent prompt."""
@@ -90,26 +111,20 @@ class HerdrClient:
 
     async def send_keys_agent(self, target: str, *keys: str) -> bool:
         try:
-            proc = await asyncio.create_subprocess_exec(
-                "herdr", "agent", "send-keys", target, *keys,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await proc.communicate()
-            return proc.returncode == 0
+            code, _, err = await self._run_cli("agent", "send-keys", target, *keys)
+            if code != 0:
+                logger.warning(f"herdr agent send-keys {target} failed: {err.strip()[:200]}")
+            return code == 0
         except Exception as e:
-            logger.error(f"Error sending keys to agent {target}: {e}")
+            logger.error(f"Error sending keys to agent {target}: {e!r}")
             return False
 
     async def read_agent(self, target: str, lines: int = 60) -> str:
         try:
-            proc = await asyncio.create_subprocess_exec(
-                "herdr", "agent", "read", target, "--source", "recent-unwrapped", "--lines", str(lines),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+            _, out, _ = await self._run_cli(
+                "agent", "read", target, "--source", "recent-unwrapped", "--lines", str(lines)
             )
-            stdout, _ = await proc.communicate()
-            return stdout.decode("utf-8", errors="replace")
+            return out
         except Exception as e:
-            logger.error(f"Error reading agent pane {target}: {e}")
+            logger.error(f"Error reading agent pane {target}: {e!r}")
             return ""

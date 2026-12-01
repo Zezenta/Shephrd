@@ -5,3 +5,5 @@ __pycache__/
 # Live daemon state: holds prompts, replies and group ids
 shepherd_registry.json
 shepherd_registry.json.tmp.*
+
+.venv/

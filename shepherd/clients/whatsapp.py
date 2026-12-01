@@ -1,9 +1,38 @@
 import asyncio
 import logging
 import time
+from dataclasses import dataclass
+from enum import Enum
+
 import aiohttp
 
 logger = logging.getLogger("shepherd.clients.whatsapp")
+
+# The bridge gives up on a send after 60s. Waiting longer than that gets a definite
+# answer instead of a local timeout that leaves the outcome unknown.
+SEND_TIMEOUT_SECONDS = 70
+
+
+class SendStatus(Enum):
+    """Outcome of a send. Only SENT is truthy."""
+
+    SENT = "sent"
+    NOT_SENT = "not_sent"  # surely not delivered: safe to send again
+    UNKNOWN = "unknown"    # may have been delivered: sending again could duplicate it
+
+    def __bool__(self) -> bool:
+        return self is SendStatus.SENT
+
+
+@dataclass
+class ChunksResult:
+    """Outcome of a chunked send. Truthy when no chunk is left to send."""
+
+    done: int  # leading chunks that must not be sent again (delivered, or possibly delivered)
+    total: int
+
+    def __bool__(self) -> bool:
+        return self.done >= self.total
 
 
 class WhatsAppClient:
@@ -26,7 +55,7 @@ class WhatsAppClient:
         if self._session and not self._session.closed:
             await self._session.close()
 
-    async def _post_json(self, endpoint: str, body: dict) -> dict:
+    async def _post_json(self, endpoint: str, body: dict, timeout: float | None = None) -> dict:
         """POSTs JSON to the bridge.
 
         Error results carry `retryable`: True only when the bridge surely did not
@@ -36,7 +65,8 @@ class WhatsAppClient:
         url = f"{self.base_url}{endpoint}"
         try:
             session = await self.get_session()
-            async with session.post(url, json=body) as resp:
+            kwargs = {"timeout": aiohttp.ClientTimeout(total=timeout, connect=5)} if timeout else {}
+            async with session.post(url, json=body, **kwargs) as resp:
                 if resp.status == 200:
                     return await resp.json()
                 text = await resp.text()
@@ -78,7 +108,7 @@ class WhatsAppClient:
             "communityJid": community_jid,
         })
 
-    async def send_message(self, chat_id: str, message: str, retries: int = 2) -> bool:
+    async def send_message(self, chat_id: str, message: str, retries: int = 2) -> SendStatus:
         """Sends a message with sequential locking and rate-limiting to prevent flood bans."""
         async with self._send_lock:
             # Enforce minimum spacing between outgoing messages
@@ -88,14 +118,16 @@ class WhatsAppClient:
                 await asyncio.sleep(self._min_send_interval - elapsed)
 
             for attempt in range(retries + 1):
-                res = await self._post_json("/send", {"chatId": chat_id, "message": message})
+                res = await self._post_json(
+                    "/send", {"chatId": chat_id, "message": message}, timeout=SEND_TIMEOUT_SECONDS
+                )
                 self._last_send_time = time.monotonic()
                 if res.get("success"):
-                    return True
+                    return SendStatus.SENT
 
                 if not res.get("retryable"):
                     logger.warning(f"send_message to {chat_id} failed without safe retry: {res.get('error')}")
-                    return False
+                    return self._failure_status(res)
 
                 status = res.get("status")
                 # If rate limited (HTTP 429) or bridge busy, apply exponential backoff
@@ -104,18 +136,32 @@ class WhatsAppClient:
                     logger.warning(f"send_message to {chat_id} failed (attempt {attempt + 1}/{retries + 1}), retrying in {backoff}s...")
                     await asyncio.sleep(backoff)
 
-            return False
+            return SendStatus.NOT_SENT
 
-    async def send_message_chunks(self, chat_id: str, chunks: list[str], delay: float = 0.5) -> bool:
-        """Dispatches a list of message chunks sequentially with delay spacing."""
-        all_ok = True
+    @staticmethod
+    def _failure_status(res: dict) -> SendStatus:
+        """Classifies a failed /send that is not worth retrying right away."""
+        status = res.get("status")
+        timed_out = "timed out" in str(res.get("error", "")).lower()
+        if status is None or (status >= 500 and timed_out):
+            return SendStatus.UNKNOWN
+        return SendStatus.NOT_SENT
+
+    async def send_message_chunks(self, chat_id: str, chunks: list[str], delay: float = 0.5) -> ChunksResult:
+        """Sends chunks in order, stopping at the first one that surely was not delivered.
+
+        The caller can resume later with chunks[result.done:]. A chunk with an unknown
+        outcome counts as done, because repeating it could duplicate it.
+        """
         for idx, chunk in enumerate(chunks):
-            ok = await self.send_message(chat_id, chunk)
-            if not ok:
-                all_ok = False
+            status = await self.send_message(chat_id, chunk)
+            if not status:
+                if status is not SendStatus.UNKNOWN:
+                    return ChunksResult(done=idx, total=len(chunks))
+                logger.warning(f"Chunk {idx + 1}/{len(chunks)} to {chat_id} has an unknown outcome; not resending it.")
             if idx < len(chunks) - 1:
                 await asyncio.sleep(delay)
-        return all_ok
+        return ChunksResult(done=len(chunks), total=len(chunks))
 
     async def send_typing(self, chat_id: str, status: str = "composing") -> bool:
         res = await self._post_json("/typing", {"chatId": chat_id, "status": status})

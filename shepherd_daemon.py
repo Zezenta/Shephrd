@@ -6,8 +6,10 @@ Entrypoint runner script for systemd service and manual daemon executions.
 """
 
 import asyncio
+import hmac
 import logging
 import os
+import signal
 from logging.handlers import RotatingFileHandler
 from aiohttp import web
 
@@ -16,7 +18,8 @@ from shepherd.config import (
     COMMUNITY_JID,
     ENV_FILE,
     WEBHOOK_PORT,
-    WEBHOOK_URL,
+    authenticated_webhook_url,
+    get_webhook_token,
     SYNC_INTERVAL_SECONDS,
     LOG_LEVEL,
     LOG_FILE,
@@ -55,9 +58,14 @@ coordinator = ShepherdCoordinator()
 
 
 async def webhook_handler(request: web.Request) -> web.Response:
+    token = request.query.get("token", "")
+    if not hmac.compare_digest(token.encode(), get_webhook_token().encode()):
+        logger.warning("Rejected /webhook request with a missing or wrong token.")
+        return web.json_response({"handled": False, "error": "unauthorized"}, status=403)
     try:
         data = await request.json()
-        handled = await coordinator.handle_whatsapp_message(data)
+        # Answer right away: the bridge waits only 4s before giving the message to Hermes too
+        handled = coordinator.accept_whatsapp_message(data)
         return web.json_response({"handled": handled})
     except Exception as e:
         logger.error(f"Webhook error: {e}")
@@ -77,14 +85,17 @@ async def metrics_handler(request: web.Request) -> web.Response:
     return web.json_response(coordinator.get_metrics())
 
 
-async def background_sync_loop():
-    while True:
+async def background_sync_loop(stop: asyncio.Event):
+    while not stop.is_set():
         try:
             await coordinator.sync_agents()
             await coordinator.poll_agent_terminal_changes()
         except Exception as e:
             logger.error(f"Error in sync loop: {e}")
-        await asyncio.sleep(SYNC_INTERVAL_SECONDS)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=SYNC_INTERVAL_SECONDS)
+        except asyncio.TimeoutError:
+            pass
 
 
 async def init_app():
@@ -98,6 +109,10 @@ async def init_app():
 
 async def main():
     logger.info("Starting Shepherd Coordinator...")
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
     if not ALLOWED_SENDER_IDS:
         logger.error(
             f"No authorized senders configured: every WhatsApp message will be ignored. "
@@ -107,30 +122,30 @@ async def main():
         logger.error(f"SHEPHERD_COMMUNITY_JID is not set ({ENV_FILE}); new groups cannot be created.")
 
     try:
-        registered = await coordinator.whatsapp.register_webhook(WEBHOOK_URL)
+        registered = await coordinator.whatsapp.register_webhook(authenticated_webhook_url())
         logger.info(f"Registered webhook with WhatsApp Bridge: {registered}")
     except Exception as e:
         logger.warning(f"Initial webhook registration failed: {e}")
 
-    try:
-        await coordinator.sync_agents()
-    except Exception as e:
-        logger.warning(f"Initial sync_agents failed: {e}")
-
     app = await init_app()
-    runner = web.AppRunner(app)
+    # No access log: it would write the webhook token to the log file
+    runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", WEBHOOK_PORT)
     await site.start()
     logger.info(f"Shepherd Webhook listening on http://127.0.0.1:{WEBHOOK_PORT}/webhook")
 
     try:
-        await background_sync_loop()
-    except (asyncio.CancelledError, KeyboardInterrupt):
+        sync_task = asyncio.create_task(background_sync_loop(stop))
+        await stop.wait()
         logger.info("Shutting down Shepherd daemon...")
+        # Let the current tick finish so a delivered message is always recorded as sent
+        await asyncio.wait([sync_task], timeout=20)
+        sync_task.cancel()
     finally:
         logger.info("Cleaning up runner and client connections...")
         await runner.cleanup()
+        await coordinator.drain(timeout=45)  # a voice note may be being transcribed
         await coordinator.whatsapp.close()
 
 

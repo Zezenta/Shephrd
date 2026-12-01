@@ -12,8 +12,11 @@ herdr-whatsapp/
 │   ├── __init__.py           # Package root
 │   ├── config.py             # Centralized config (JIDs, endpoints, timeouts, env vars)
 │   ├── utils.py              # SHA-256 deduplication hashing & smart markdown chunking
+│   ├── transcription.py      # Voice notes: OpenAI Whisper with local fallback
+│   ├── transcribe_worker.py  # Local faster-whisper process
 │   ├── registry.py           # Atomic JSON registry persistence
 │   ├── coordinator.py        # Core ShepherdCoordinator orchestration
+│   ├── commands.py           # WhatsApp command handlers (`@command(...)`)
 │   ├── clients/
 │   │   ├── __init__.py
 │   │   ├── herdr.py          # Herdr UNIX socket & CLI async client
@@ -30,8 +33,11 @@ herdr-whatsapp/
 │   ├── test_parsers.py
 │   ├── test_registry.py
 │   ├── test_regressions.py
+│   ├── test_reliability.py
+│   ├── test_transcription.py
 │   ├── test_utils.py
 │   └── test_whatsapp_client.py
+├── requirements.txt
 ├── shepherd_daemon.py        # Entrypoint runner script for systemd
 └── shepherd_registry.json    # Agent-to-Group mappings (live state, git-ignored)
 ```
@@ -53,6 +59,8 @@ herdr-whatsapp/
    - Breaks long messages (>3800 chars) along paragraph and code fence boundaries without breaking syntax.
    - Sequential lock and rate limiter (minimum 350ms spacing + exponential backoff) to eliminate flood bans.
    - Only retries sends that surely did not reach the bridge, so a slow bridge never causes duplicates.
+   - A long message that fails halfway resumes at the failed chunk; failed deliveries back off (15s to 5 min) and keep their order.
+   - After an outage, the backlog since the last delivered message is sent (within the last 200 messages).
 5. **Atomic Registry Persistence & Stale Pruning**:
    - Atomic temporary file swap (`.tmp` + `os.replace`) prevents JSON corruption upon unexpected reboots.
    - Automatic and on-demand cleanup of stale offline sessions (`/prune`).
@@ -74,10 +82,14 @@ herdr-whatsapp/
    - `/prune [horas]`: Limpia del registro sesiones inactivas offline (por defecto > 72h).
    - `/metrics`: Muestra métricas de uptime, agentes conectados y mensajes despachados.
    - `/logs [N]`: Muestra las últimas N líneas del log del daemon `shepherd.service`.
-   - `/keys <tecla>` o `/ctrl <letra>`: Envía teclas de control (`C-c`, `Enter`) al terminal.
+   - `/keys <tecla> [tecla...]` o `/ctrl <letra>`: Envía teclas de control (`C-c`, `Enter`) al terminal.
    - `/list` o `/agents`: Lista todos los agentes activos en Herdr.
    - `/ping`: Verifica conectividad con el daemon.
    - `/help`: Muestra la guía de comandos.
+
+8. **Voice notes**:
+   - A WhatsApp voice note is transcribed, echoed in the group (`🎙️`) and sent to the agent as a prompt. It is never run as a Shepherd command.
+   - OpenAI (`whisper-1`) is used when a key is set. Without a key, or if OpenAI fails in any way (network, quota, timeout), the audio is transcribed locally with `faster-whisper`, using models already downloaded: `large-v3-turbo`, then `small`.
 
 ---
 
@@ -91,16 +103,23 @@ SHEPHERD_USER_PHONE=593...@s.whatsapp.net  # your number (added to new groups)
 SHEPHERD_USER_LID=659...@lid               # your LID
 SHEPHERD_ALLOWED_SENDERS=                  # extra authorized senders, comma separated
 SHEPHERD_IGNORED_CWDS=~                    # folders whose agents never get a group
+SHEPHERD_OPENAI_API_KEY=                   # voice notes via OpenAI (falls back to OPENAI_API_KEY)
+SHEPHERD_STT_LANGUAGE=                     # e.g. es; empty detects the language
+SHEPHERD_STT_LOCAL_MODELS=large-v3-turbo,small
+SHEPHERD_STT_PROMPT=commit, push, ...      # vocabulary hint for technical words
+SHEPHERD_WEBHOOK_TOKEN=                    # optional; generated automatically if unset
 ```
 
 **Security:** only messages whose sender matches `SHEPHERD_USER_PHONE`, `SHEPHERD_USER_LID` or `SHEPHERD_ALLOWED_SENDERS` are acted upon. This matters because `/sh` runs arbitrary shell commands in the workspace.
+
+`POST /webhook` also requires a secret token (`?token=...`). It is generated on first start in `~/.config/herdr/shepherd_webhook.token` (mode 0600), and Shepherd includes it in the URL it registers with the bridge, so nothing has to be configured.
 
 ---
 
 ## 📡 HTTP Endpoints
 
 El daemon expone en `http://127.0.0.1:3150`:
-- `POST /webhook`: Receptor de eventos y mensajes entrantes desde WhatsApp Bridge.
+- `POST /webhook`: Receptor de mensajes entrantes desde WhatsApp Bridge (requiere token). Responde de inmediato y procesa en segundo plano.
 - `GET /health`: Chequeo de salud (`{"status": "ok", "uptime_seconds": ..., "online_agents": ...}`).
 - `GET /metrics` o `GET /status`: Métricas completas de runtime en formato JSON.
 
@@ -111,7 +130,8 @@ El daemon expone en `http://127.0.0.1:3150`:
 Run the automated test suite with:
 
 ```bash
-python3 -m unittest discover tests
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python -m unittest discover tests
 ```
 
 ---

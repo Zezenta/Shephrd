@@ -1,0 +1,3 @@
+aiohttp>=3.9
+# Optional, local voice transcription when OpenAI is unavailable:
+# faster-whisper>=1.1
