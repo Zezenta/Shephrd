@@ -7,3 +7,4 @@ shepherd_registry.json
 shepherd_registry.json.tmp.*
 
 .venv/
+bridge/node_modules/

@@ -712,7 +712,12 @@ class ShepherdCoordinator(CommandHandlers):
                 groups_res = await self.whatsapp.get_groups()
                 if groups_res.get("success"):
                     for g_jid, g_info in groups_res.get("groups", {}).items():
-                        if g_info.get("subject") == group_title and g_jid not in claimed_jids:
+                        # Another Shepherd may use this WhatsApp account with its own community
+                        if (
+                            g_info.get("subject") == group_title
+                            and g_info.get("linkedParent") == COMMUNITY_JID
+                            and g_jid not in claimed_jids
+                        ):
                             existing_wa_jid = g_jid
                             logger.info(f"Reusing existing unassigned WhatsApp group '{group_title}' ({g_jid}) instead of creating duplicate.")
                             break

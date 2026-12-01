@@ -468,7 +468,10 @@ class TestCoordinatorMultiAgentAndTabs(unittest.IsolatedAsyncioTestCase):
             return {
                 "success": True,
                 "groups": {
-                    "claimed_group@g.us": {"subject": "📁 workspace · Tab 2 (Agy)"}
+                    "claimed_group@g.us": {
+                        "subject": "📁 workspace · Tab 2 (Agy)",
+                        "linkedParent": shepherd.coordinator.COMMUNITY_JID,
+                    }
                 }
             }
         created = []

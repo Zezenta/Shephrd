@@ -142,6 +142,20 @@ class TestSessionWait(_Case):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(list(self.coord.registry.data["agents"]), [self.KEY])
 
+    async def test_same_title_is_only_reused_within_the_own_community(self):
+        self.coord.registry.data["agents"].clear()
+        await self.tick(session="probe")
+        title = self.coord.whatsapp.create_community_group.call_args.kwargs["subject"]
+        for parent, created in (("other@g.us", 1), ("mine@g.us", 0)):
+            self.coord.registry.data["agents"].clear()
+            self.coord.whatsapp.create_community_group.reset_mock()
+            self.coord.whatsapp.get_groups.return_value = {
+                "success": True, "groups": {"found@g.us": {"subject": title, "linkedParent": parent}},
+            }
+            with mock.patch.object(shepherd.coordinator, "COMMUNITY_JID", "mine@g.us"):
+                await self.tick(session="probe")
+            self.assertEqual(self.coord.whatsapp.create_community_group.call_count, created)
+
     async def test_sessionless_leftover_of_the_same_tab_is_not_revived(self):
         key = f"claude:{self.tmp}:w16:t1"
         leftover = {**self.entry, "group_jid": "old@g.us", "group_name": "📁 proj · p1 (Claude)",

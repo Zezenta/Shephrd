@@ -40,6 +40,8 @@ herdr-whatsapp/
 │   ├── test_utils.py
 │   └── test_whatsapp_client.py
 ├── requirements.txt
+├── bridge/                   # WhatsApp bridge (from Hermes Agent, MIT) with Shepherd's endpoints
+├── onboard.py                # Guided setup for a new machine
 ├── shepherd_daemon.py        # Entrypoint runner script for systemd
 └── shepherd_registry.json    # Agent-to-Group mappings (live state, git-ignored)
 ```
@@ -97,6 +99,19 @@ herdr-whatsapp/
    - Send one or several images: Shepherd waits until 5 quiet seconds pass (`SHEPHERD_IMAGE_WAIT`) and submits them as one prompt, together with captions and any text or voice note sent meanwhile.
    - Claude Code, Codex and Agy receive them as native attachments, as if pasted in Herdr. Other agents receive the file paths.
    - `/stop` and `/clear` discard images still waiting. JPG, PNG, WebP and GIF are supported, also when sent as a document.
+
+---
+
+## 🚀 Setup on a new machine
+
+```bash
+./onboard.py --check   # only reports what is missing
+./onboard.py           # interactive; run it in a real terminal (it shows a QR)
+```
+
+It asks for the community name, your number and (optionally) an OpenAI key, links WhatsApp, creates the community, and installs `shepherd-bridge.service` and `shepherd.service`. Hermes is not needed. It can be run again safely, and refuses to touch services it did not create.
+
+Several machines can share one WhatsApp bot account: link each with its own QR and give each its own community. Never copy the WhatsApp session between machines, and use a bot number different from yours.
 
 ---
 
