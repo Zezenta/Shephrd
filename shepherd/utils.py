@@ -2,6 +2,8 @@
 Utility functions for hashing, deduplication, and markdown chunking.
 """
 
+import os
+import stat
 import hashlib
 
 
@@ -91,3 +93,10 @@ def chunk_markdown(text: str, max_chunk: int = 3800) -> list[str]:
         in_code_block = in_code_block_at_end
 
     return chunks if chunks else [text]
+
+
+def check_private_folder(path: str) -> None:
+    """Raises unless only this user can use (or replace) the sockets in the folder."""
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        raise RuntimeError(f"{path} must be a directory owned by this user with mode 0700")

@@ -6,6 +6,8 @@ from enum import Enum
 
 import aiohttp
 
+from shepherd.config import WEBHOOK_SOCKET
+
 logger = logging.getLogger("shepherd.clients.whatsapp")
 
 # The bridge gives up on a send after 60s. Waiting longer than that gets a definite
@@ -39,7 +41,9 @@ class WhatsAppClient:
     """Client for calling the WhatsApp bridge endpoints using aiohttp."""
 
     def __init__(self, base_url: str, min_send_interval: float = 0.35):
-        self.base_url = base_url.rstrip("/")
+        # unix:/path/to/bridge.sock, or a plain URL
+        self._socket_path = base_url.removeprefix("unix:") if base_url.startswith("unix:") else None
+        self.base_url = "http://localhost" if self._socket_path else base_url.rstrip("/")
         self._session: aiohttp.ClientSession | None = None
         self._send_lock = asyncio.Lock()
         self._last_send_time = 0.0
@@ -48,7 +52,8 @@ class WhatsAppClient:
     async def get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             timeout = aiohttp.ClientTimeout(total=15, connect=5)
-            self._session = aiohttp.ClientSession(timeout=timeout)
+            connector = aiohttp.UnixConnector(path=self._socket_path) if self._socket_path else None
+            self._session = aiohttp.ClientSession(timeout=timeout, connector=connector)
         return self._session
 
     async def close(self):
@@ -98,7 +103,10 @@ class WhatsAppClient:
             return {"error": str(e)}
 
     async def register_webhook(self, url: str) -> bool:
-        res = await self._post_json("/shepherd/webhook", {"url": url})
+        body = {"url": url}
+        if WEBHOOK_SOCKET:
+            body["socketPath"] = WEBHOOK_SOCKET
+        res = await self._post_json("/shepherd/webhook", body)
         return res.get("success", False)
 
     async def create_community_group(self, subject: str, participants: list[str], community_jid: str) -> dict:

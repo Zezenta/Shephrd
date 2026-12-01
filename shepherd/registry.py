@@ -40,7 +40,8 @@ class ShepherdRegistry:
             return
         tmp_file = f"{self.filepath}.tmp.{os.getpid()}"
         try:
-            with open(tmp_file, "w", encoding="utf-8") as f:
+            # It holds prompts and replies: private to this user
+            with open(tmp_file, "w", encoding="utf-8", opener=lambda p, fl: os.open(p, fl, 0o600)) as f:
                 f.write(serialized)
             os.replace(tmp_file, self.filepath)
             self._last_saved = serialized

@@ -18,12 +18,14 @@ from shepherd.config import (
     COMMUNITY_JID,
     ENV_FILE,
     WEBHOOK_PORT,
+    WEBHOOK_SOCKET,
     authenticated_webhook_url,
     get_webhook_token,
     SYNC_INTERVAL_SECONDS,
     LOG_LEVEL,
     LOG_FILE,
 )
+from shepherd.utils import check_private_folder
 from shepherd.coordinator import ShepherdCoordinator
 
 # Configure root logger with stream and rotating file handlers
@@ -47,6 +49,7 @@ try:
     file_handler = RotatingFileHandler(
         LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
     )
+    os.chmod(LOG_FILE, 0o600)
     file_handler.setFormatter(formatter)
     root_logger.addHandler(file_handler)
 except Exception as e:
@@ -109,6 +112,8 @@ async def init_app():
 
 async def main():
     logger.info("Starting Shepherd Coordinator...")
+    if WEBHOOK_SOCKET:
+        check_private_folder(os.path.dirname(WEBHOOK_SOCKET))
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -131,9 +136,14 @@ async def main():
     # No access log: it would write the webhook token to the log file
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", WEBHOOK_PORT)
+    if WEBHOOK_SOCKET:
+        site = web.UnixSite(runner, WEBHOOK_SOCKET)
+    else:
+        site = web.TCPSite(runner, "127.0.0.1", WEBHOOK_PORT)
     await site.start()
-    logger.info(f"Shepherd Webhook listening on http://127.0.0.1:{WEBHOOK_PORT}/webhook")
+    if WEBHOOK_SOCKET:
+        os.chmod(WEBHOOK_SOCKET, 0o600)
+    logger.info(f"Shepherd Webhook listening on {WEBHOOK_SOCKET or f'http://127.0.0.1:{WEBHOOK_PORT}/webhook'}")
 
     try:
         sync_task = asyncio.create_task(background_sync_loop(stop))

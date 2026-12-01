@@ -10,6 +10,7 @@ It can be run again at any time: finished steps are kept. Standard library only.
 
 import argparse
 import getpass
+import http.client
 import json
 import os
 import re
@@ -18,8 +19,6 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -29,6 +28,11 @@ ENV_FILE = CONFIG_DIR / "shepherd.env"
 BRIDGE_ENV_FILE = CONFIG_DIR / "shepherd-bridge.env"
 DATA_DIR = HOME / ".local" / "share" / "shepherd"
 SESSION_DIR = DATA_DIR / "whatsapp-session"
+# Unix sockets in a 0700 folder: other users of the machine can neither connect nor take their place
+RUN_DIR = DATA_DIR / "run"
+BRIDGE_SOCKET = RUN_DIR / "bridge.sock"
+WEBHOOK_SOCKET = RUN_DIR / "shepherd.sock"
+MAX_SOCKET_PATH = 100  # the system limit is 107 bytes
 UNIT_DIR = HOME / ".config" / "systemd" / "user"
 VENV_PYTHON = ROOT / ".venv" / "bin" / "python"
 BRIDGE_DIR = ROOT / "bridge"
@@ -123,25 +127,54 @@ def paired_phone() -> str:
     return normalize_phone(me.get("id") or "")
 
 
-def bridge_call(port: int, path: str, body: dict | None = None, timeout: float = 60) -> dict:
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{port}{path}",
-        data=None if body is None else json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
-    )
+class _UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path: Path, timeout: float):
+        super().__init__("localhost", timeout=timeout)
+        self._path = str(path)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self._path)
+
+
+def call(sock: Path, path: str, body: dict | None = None, timeout: float = 60) -> dict:
+    """JSON request to the bridge or to Shepherd, over its Unix socket."""
+    conn = _UnixConnection(sock, timeout)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read())
-    except urllib.error.HTTPError as e:
-        return {"error": f"HTTP {e.code}: {e.read().decode(errors='replace')[:200]}"}
-    except (OSError, ValueError) as e:
-        return {"error": str(e)}
+        conn.request("GET" if body is None else "POST", path,
+                     None if body is None else json.dumps(body).encode(), {"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        data = resp.read()
+        if resp.status != 200:
+            return {"error": f"HTTP {resp.status}: {data.decode(errors='replace')[:200]}"}
+        return json.loads(data)
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        return {"error": str(e) or repr(e)}
+    finally:
+        conn.close()
 
 
-def port_in_use(port: int) -> bool:
-    with socket.socket() as s:
-        s.settimeout(1)
-        return s.connect_ex(("127.0.0.1", port)) == 0
+def private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink() or path.stat().st_uid != os.getuid():
+        raise SetupError(f"{path} no es una carpeta propia.")
+    path.chmod(0o700)
+
+
+def unsafe_parents(path: Path) -> list[str]:
+    """Ancestors that another user could write to, and so replace the private folder."""
+    found = []
+    for parent in path.parents:
+        try:
+            info = parent.stat()
+        except OSError:
+            continue
+        mode = info.st_mode
+        shared = mode & 0o002 or (mode & 0o020 and info.st_gid not in (0, os.getgid()))
+        if (shared and not mode & 0o1000) or info.st_uid not in (0, os.getuid()):
+            found.append(str(parent))
+    return found
 
 
 def wait_until(check, seconds: int, what: str):
@@ -181,7 +214,7 @@ def missing_integrations() -> list[str]:
     return missing
 
 
-def check(bridge_port: int, webhook_port: int) -> bool:
+def check() -> bool:
     """Prints the state of every requirement. False if something required is missing."""
     ok = True
 
@@ -203,9 +236,9 @@ def check(bridge_port: int, webhook_port: int) -> bool:
     row(code == 0, "systemd de usuario", "entra con una sesión SSH normal (no con su/sudo -i)")
     foreign = foreign_units()
     row(not foreign, "Sin otra instalación de Shepherd", f"ya existen y no las creó este script: {', '.join(foreign)}")
-    for port, unit, label in ((bridge_port, BRIDGE_UNIT, "bridge"), (webhook_port, SHEPHERD_UNIT, "Shepherd")):
-        free = not port_in_use(port) or (unit_is_ours(unit) and run_quiet("systemctl", "--user", "is-active", unit)[0] == 0)
-        row(free, f"Puerto {port} ({label})", f"ocupado; usa --{'bridge' if label == 'bridge' else 'webhook'}-port")
+    row(len(str(WEBHOOK_SOCKET).encode()) <= MAX_SOCKET_PATH, "Ruta de los sockets", f"demasiado larga: {RUN_DIR}")
+    unsafe = unsafe_parents(RUN_DIR)
+    row(not unsafe, "Carpetas solo tuyas", f"otros usuarios pueden escribir en: {', '.join(unsafe)}")
 
     print("\nRecomendado:")
     row((CONFIG_DIR / "herdr.sock").exists(), "Herdr en ejecución", "inícialo antes de usar Shepherd", required=False)
@@ -276,7 +309,7 @@ def service_path() -> str:
     return ":".join(dict.fromkeys(dirs))
 
 
-def unit_texts(bridge_port: int, path: str) -> dict[str, str]:
+def unit_texts(path: str) -> dict[str, str]:
     def q(value) -> str:
         return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
 
@@ -290,7 +323,7 @@ Description=Shepherd WhatsApp bridge
 
 [Service]
 Type=simple
-ExecStart={q(node)} {q(BRIDGE_DIR / 'bridge.js')} --port {bridge_port} --session {q(SESSION_DIR)} --mode bot
+ExecStart={q(node)} {q(BRIDGE_DIR / 'bridge.js')} --socket {q(BRIDGE_SOCKET)} --session {q(SESSION_DIR)} --mode bot
 WorkingDirectory={bridge_dir}
 EnvironmentFile={str(BRIDGE_ENV_FILE).replace('%', '%%')}
 UMask=0077
@@ -338,8 +371,7 @@ def write_bridge_env(env: dict[str, str]) -> None:
 def pair(user_phone: str) -> None:
     print("\n③ Vincular WhatsApp")
     if not paired_phone():
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        SESSION_DIR.mkdir(mode=0o700, exist_ok=True)
+        private_dir(SESSION_DIR)
         print("  En el teléfono DEL BOT: WhatsApp → Dispositivos vinculados → Vincular un dispositivo.\n")
         env = {**os.environ, **read_env(BRIDGE_ENV_FILE)}
         run("node", BRIDGE_DIR / "bridge.js", "--pair-only", "--mode", "bot", "--session", SESSION_DIR,
@@ -355,38 +387,38 @@ def pair(user_phone: str) -> None:
     print("  ✅ WhatsApp vinculado")
 
 
-def start_bridge(port: int) -> None:
+def start_bridge() -> None:
     print("\n④ Bridge")
     must("systemctl", "--user", "daemon-reload")
     must("systemctl", "--user", "enable", BRIDGE_UNIT)
     must("systemctl", "--user", "restart", BRIDGE_UNIT)
-    wait_until(lambda: bridge_call(port, "/health", timeout=5).get("status") == "connected", 90,
+    wait_until(lambda: call(BRIDGE_SOCKET, "/health", timeout=5).get("status") == "connected", 90,
                f"El bridge (journalctl --user -u {BRIDGE_UNIT})")
     print("  ✅ Conectado a WhatsApp")
 
 
-def find_communities(port: int, name: str) -> list[str]:
-    res = bridge_call(port, "/groups")
+def find_communities(name: str) -> list[str]:
+    res = call(BRIDGE_SOCKET, "/groups")
     if not res.get("success"):
         raise SetupError(f"No se pudieron leer las comunidades: {res.get('error')}")
     return [jid for jid, g in res["groups"].items() if g.get("isCommunity") and g.get("subject") == name]
 
 
-def ensure_community(port: int, name: str) -> tuple[str, str]:
+def ensure_community(name: str) -> tuple[str, str]:
     """(jid, name) of the community to use. Never takes an existing one without asking."""
     print("\n⑤ Comunidad")
-    while existing := find_communities(port, name):
+    while existing := find_communities(name):
         print(f"  Ya existe una comunidad «{name}» en esta cuenta. Si la usa otro Shepherd, NO la compartas.")
         if len(existing) == 1 and confirm("  ¿Usar esa misma?", False):
             return existing[0], name
         name = ask("  Otro nombre para la comunidad nueva") or name
-    res = bridge_call(port, "/community/create", {
+    res = call(BRIDGE_SOCKET, "/community/create", {
         "subject": name, "description": f"Agentes de Herdr en {socket.gethostname()}",
     })
     jid = (res.get("community") or {}).get("id")
     if not jid:  # it may have been created even though the answer was lost
         time.sleep(3)
-        found = find_communities(port, name)
+        found = find_communities(name)
         jid = found[0] if len(found) == 1 else ""
     if not jid:
         raise SetupError(f"No se pudo crear la comunidad: {res.get('error') or 'respuesta vacía'}")
@@ -394,8 +426,8 @@ def ensure_community(port: int, name: str) -> tuple[str, str]:
     return jid, name
 
 
-def resolve_lid(port: int, phone: str) -> str:
-    lid = bridge_call(port, f"/lid/{phone}").get("lid") or ""
+def resolve_lid(phone: str) -> str:
+    lid = call(BRIDGE_SOCKET, f"/lid/{phone}").get("lid") or ""
     if re.fullmatch(r"\d+@lid", lid):
         print("  ✅ LID resuelto")
         return lid
@@ -411,27 +443,27 @@ def enable_linger() -> None:
         print(f"  ⚠️  Para que siga activo al cerrar SSH, ejecuta: sudo loginctl enable-linger {user}")
 
 
-def start_shepherd(port: int) -> None:
+def start_shepherd() -> None:
     print("\n⑥ Shepherd")
     must("systemctl", "--user", "enable", SHEPHERD_UNIT)
     must("systemctl", "--user", "restart", SHEPHERD_UNIT)
-    health = wait_until(lambda: bridge_call(port, "/health", timeout=5).get("status") == "ok", 45,
+    health = wait_until(lambda: call(WEBHOOK_SOCKET, "/health", timeout=5).get("status") == "ok", 45,
                         f"Shepherd (journalctl --user -u {SHEPHERD_UNIT})")
     if health:
         print("  ✅ Activo")
     enable_linger()
 
 
-def setup(args) -> None:
-    if not check(args.bridge_port, args.webhook_port):
+def setup() -> None:
+    if not check():
         raise SetupError("Faltan requisitos (❌). No se ha cambiado nada.")
     if not sys.stdin.isatty():
         raise SetupError("Ejecútalo en una terminal: hay que responder preguntas y escanear un QR.")
 
     update_env(ENV_FILE, {
         **ask_settings(read_env(ENV_FILE)),
-        "WHATSAPP_BRIDGE_URL": f"http://127.0.0.1:{args.bridge_port}",
-        "SHEPHERD_WEBHOOK_PORT": str(args.webhook_port),
+        "WHATSAPP_BRIDGE_URL": f"unix:{BRIDGE_SOCKET}",
+        "SHEPHERD_WEBHOOK_SOCKET": str(WEBHOOK_SOCKET),
     })
     env = read_env(ENV_FILE)
     phone = normalize_phone(env["SHEPHERD_USER_PHONE"])
@@ -439,24 +471,26 @@ def setup(args) -> None:
     install_dependencies()
     install_integrations()
     write_bridge_env(env)
+    for folder in (DATA_DIR, RUN_DIR, SESSION_DIR):
+        private_dir(folder)
     UNIT_DIR.mkdir(parents=True, exist_ok=True)
-    for name, text in unit_texts(args.bridge_port, service_path()).items():
+    for name, text in unit_texts(service_path()).items():
         (UNIT_DIR / name).write_text(text, encoding="utf-8")
 
     if not paired_phone():
         run_quiet("systemctl", "--user", "stop", BRIDGE_UNIT)  # two processes cannot share the session
     pair(phone)
-    start_bridge(args.bridge_port)
+    start_bridge()
     if not env.get("SHEPHERD_COMMUNITY_JID"):
-        jid, name = ensure_community(args.bridge_port, env["SHEPHERD_COMMUNITY_NAME"])
+        jid, name = ensure_community(env["SHEPHERD_COMMUNITY_NAME"])
         update_env(ENV_FILE, {"SHEPHERD_COMMUNITY_JID": jid, "SHEPHERD_COMMUNITY_NAME": name})
     if not env.get("SHEPHERD_USER_LID"):
-        if lid := resolve_lid(args.bridge_port, phone):
+        if lid := resolve_lid(phone):
             update_env(ENV_FILE, {"SHEPHERD_USER_LID": lid})
     env = read_env(ENV_FILE)
     write_bridge_env(env)
-    start_bridge(args.bridge_port)  # now with the LID in its allowlist
-    start_shepherd(args.webhook_port)
+    start_bridge()  # now with the LID in its allowlist
+    start_shepherd()
     print(
         f"\n🐑 Listo: «{env.get('SHEPHERD_COMMUNITY_NAME', '')}».\n"
         "   Abre un agente en Herdr dentro de un proyecto (no en tu carpeta personal, que se ignora)\n"
@@ -465,17 +499,13 @@ def setup(args) -> None:
 
 
 def main() -> int:
-    env = read_env(ENV_FILE)
-    bridge_default = env.get("WHATSAPP_BRIDGE_URL", "").rstrip("/").rsplit(":", 1)[-1]
     parser = argparse.ArgumentParser(description="Configura Shepherd en esta máquina.")
     parser.add_argument("--check", action="store_true", help="solo comprueba; no cambia nada")
-    parser.add_argument("--bridge-port", type=int, default=int(bridge_default) if bridge_default.isdigit() else 3100)
-    parser.add_argument("--webhook-port", type=int, default=int(env.get("SHEPHERD_WEBHOOK_PORT") or 3150))
     args = parser.parse_args()
     try:
         if args.check:
-            return 0 if check(args.bridge_port, args.webhook_port) else 1
-        setup(args)
+            return 0 if check() else 1
+        setup()
         return 0
     except SetupError as e:
         print(f"\n❌ {e}", file=sys.stderr)

@@ -109,7 +109,7 @@ herdr-whatsapp/
 ./onboard.py           # interactive; run it in a real terminal (it shows a QR)
 ```
 
-It asks for the community name, your number and (optionally) an OpenAI key, links WhatsApp, creates the community, and installs `shepherd-bridge.service` and `shepherd.service`. Hermes is not needed. It can be run again safely, and refuses to touch services it did not create.
+It asks for the community name, your number and (optionally) an OpenAI key, links WhatsApp, creates the community, and installs `shepherd-bridge.service` and `shepherd.service`. Hermes is not needed. Both services talk over Unix sockets in `~/.local/share/shepherd/run` (0700), so other users of the machine can neither connect nor impersonate them. It can be run again safely, and refuses to touch services it did not create.
 
 Several machines can share one WhatsApp bot account: link each with its own QR and give each its own community. Never copy the WhatsApp session between machines, and use a bot number different from yours.
 
@@ -131,6 +131,8 @@ SHEPHERD_IMAGE_WAIT=5                      # quiet seconds before sending images
 SHEPHERD_STT_LANGUAGE=                     # e.g. es; empty detects the language
 SHEPHERD_STT_LOCAL_MODELS=large-v3-turbo,small
 SHEPHERD_STT_PROMPT=commit, push, ...      # vocabulary hint for technical words
+WHATSAPP_BRIDGE_URL=http://127.0.0.1:3100   # or unix:/path/bridge.sock
+SHEPHERD_WEBHOOK_SOCKET=                   # Unix socket instead of port 3150 (folder must be 0700)
 SHEPHERD_WEBHOOK_TOKEN=                    # optional; generated automatically if unset
 ```
 

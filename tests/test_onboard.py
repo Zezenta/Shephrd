@@ -43,26 +43,33 @@ class TestOnboard(unittest.TestCase):
         groups = {"other@g.us": {"subject": "Shepherd", "isCommunity": True}}
         calls = []
 
-        def call(port, path, body=None, timeout=60):
+        def call(sock, path, body=None, timeout=60):
             if path == "/groups":
                 return {"success": True, "groups": groups}
             calls.append(body["subject"])
             return {"success": True, "community": {"id": "new@g.us"}}
 
-        with mock.patch.object(onboard, "bridge_call", call), mock.patch("builtins.print"), \
+        with mock.patch.object(onboard, "call", call), mock.patch("builtins.print"), \
                 mock.patch("builtins.input", side_effect=["", "Shepherd VPS"]):
-            self.assertEqual(onboard.ensure_community(1, "Shepherd"), ("new@g.us", "Shepherd VPS"))
+            self.assertEqual(onboard.ensure_community("Shepherd"), ("new@g.us", "Shepherd VPS"))
         self.assertEqual(calls, ["Shepherd VPS"])
 
     def test_community_with_lost_answer_is_found(self):
         lists = iter([{}, {"new@g.us": {"subject": "S", "isCommunity": True}}])
 
-        def call(port, path, body=None, timeout=60):
+        def call(sock, path, body=None, timeout=60):
             return {"success": True, "groups": next(lists)} if path == "/groups" else {"error": "timed out"}
 
-        with mock.patch.object(onboard, "bridge_call", call), mock.patch("builtins.print"), \
+        with mock.patch.object(onboard, "call", call), mock.patch("builtins.print"), \
                 mock.patch.object(onboard.time, "sleep"):
-            self.assertEqual(onboard.ensure_community(1, "S"), ("new@g.us", "S"))
+            self.assertEqual(onboard.ensure_community("S"), ("new@g.us", "S"))
+
+    def test_shared_parent_folder_is_reported(self):
+        (self.tmp / "open").mkdir()
+        os.chmod(self.tmp / "open", 0o777)
+        self.assertIn(str(self.tmp / "open"), onboard.unsafe_parents(self.tmp / "open" / "run"))
+        os.chmod(self.tmp / "open", 0o755)
+        self.assertNotIn(str(self.tmp / "open"), onboard.unsafe_parents(self.tmp / "open" / "run"))
 
 
 if __name__ == "__main__":

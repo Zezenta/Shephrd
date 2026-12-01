@@ -24,7 +24,9 @@ import express from 'express';
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
 import path from 'path';
-import { mkdirSync, readFileSync, existsSync, readdirSync, unlinkSync } from 'fs';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, existsSync, readdirSync, unlinkSync } from 'fs';
+import http from 'http';
+import net from 'net';
 import { fileURLToPath } from 'url';
 import { randomBytes, createHash } from 'crypto';
 import { execFileSync } from 'child_process';
@@ -85,6 +87,8 @@ const SEND_READ_RECEIPTS =
   ['1', 'true', 'yes', 'on'].includes(process.env.WHATSAPP_SEND_READ_RECEIPTS.toLowerCase());
 
 const PORT = parseInt(getArg('port', '3000'), 10);
+// Unix socket to listen on instead of a port, so other local users cannot connect.
+const SOCKET_PATH = getArg('socket', '');
 const SESSION_DIR = getArg('session', path.join(process.env.HOME || '~', '.hermes', 'whatsapp', 'session'));
 // Cache directories: the Python gateway passes the profile-aware paths via
 // env (HERMES_HOME-aware, new cache/ layout).  Fall back to the legacy
@@ -388,6 +392,34 @@ function rememberSentId(id) {
 let sock = null;
 let connectionState = 'disconnected';
 let shepherdWebhookUrl = process.env.SHEPHERD_WEBHOOK_URL || null;
+let shepherdSocketPath = null;
+
+// Posts an event to Shepherd, over its Unix socket if it registered one.
+function postToShepherd(event, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const body = JSON.stringify(event);
+    const req = http.request(shepherdWebhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+      signal: AbortSignal.timeout(timeoutMs),
+      ...(shepherdSocketPath ? { socketPath: shepherdSocketPath } : {}),
+    }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { text += chunk; });
+      res.on('error', reject);
+      res.on('end', () => {
+        try {
+          resolve(res.statusCode === 200 ? JSON.parse(text) : null);
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
 
 function emitPairEvent(event) {
   if (!PAIR_JSON) return;
@@ -763,22 +795,14 @@ async function startSocket() {
       messageStore.remember(msg);
       if (shepherdWebhookUrl && event.isGroup) {
         try {
-          const hookRes = await fetch(shepherdWebhookUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(event),
-            signal: AbortSignal.timeout(4000),
-          });
-          if (hookRes.ok) {
-            const hookData = await hookRes.json();
-            if (hookData && hookData.handled) {
-              emitDebugEvent({
-                stage: 'shepherd_handled',
-                chatId: redactWhatsAppId(chatId),
-                senderId: redactWhatsAppId(senderId),
-              });
-              continue;
-            }
+          const hookData = await postToShepherd(event, 4000);
+          if (hookData && hookData.handled) {
+            emitDebugEvent({
+              stage: 'shepherd_handled',
+              chatId: redactWhatsAppId(chatId),
+              senderId: redactWhatsAppId(senderId),
+            });
+            continue;
           }
         } catch (hookErr) {
           // Fall through to normal queue if webhook times out or errors
@@ -1142,6 +1166,7 @@ app.get('/health', (req, res) => {
 // Shepherd integration endpoints
 app.post('/shepherd/webhook', (req, res) => {
   shepherdWebhookUrl = req.body.url || null;
+  shepherdSocketPath = req.body.socketPath || null;
   res.json({ success: true, webhook: shepherdWebhookUrl });
 });
 
@@ -1246,6 +1271,24 @@ app.post('/groups/leave', async (req, res) => {
   }
 });
 
+// Refuses a socket folder that another user could use or replace, and clears a stale socket.
+async function prepareSocket(socketPath) {
+  const dir = path.dirname(socketPath);
+  const info = lstatSync(dir);
+  if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077)) {
+    throw new Error(`${dir} must be a directory owned by this user with mode 0700`);
+  }
+  if (!existsSync(socketPath)) return;
+  if (!lstatSync(socketPath).isSocket()) throw new Error(`${socketPath} exists and is not a socket`);
+  const inUse = await new Promise((resolve) => {
+    const probe = net.connect(socketPath);
+    probe.once('connect', () => { probe.destroy(); resolve(true); });
+    probe.once('error', () => resolve(false));
+  });
+  if (inUse) throw new Error(`another bridge is listening on ${socketPath}`);
+  unlinkSync(socketPath);
+}
+
 // Start
 if (PAIR_ONLY) {
   // Pair-only mode: just connect, show QR, save creds, exit. No HTTP server.
@@ -1264,8 +1307,17 @@ if (PAIR_ONLY) {
     process.exit(1);
   });
 } else {
-  app.listen(PORT, '127.0.0.1', () => {
-    console.log(`🌉 WhatsApp bridge listening on port ${PORT} (mode: ${WHATSAPP_MODE})`);
+  if (SOCKET_PATH) {
+    try {
+      await prepareSocket(SOCKET_PATH);
+    } catch (err) {
+      console.error(`❌ ${err.message}`);
+      process.exit(1);
+    }
+  }
+  const onListening = () => {
+    if (SOCKET_PATH) chmodSync(SOCKET_PATH, 0o600);
+    console.log(`🌉 WhatsApp bridge listening on ${SOCKET_PATH || `port ${PORT}`} (mode: ${WHATSAPP_MODE})`);
     console.log(`📁 Session stored in: ${SESSION_DIR}`);
     if (ALLOWED_USERS.size > 0) {
       console.log(`🔒 Allowed users: ${Array.from(ALLOWED_USERS).join(', ')}`);
@@ -1283,5 +1335,11 @@ if (PAIR_ONLY) {
     }
     console.log();
     scheduleReconnect(0);
+  };
+  const server = SOCKET_PATH ? app.listen(SOCKET_PATH) : app.listen(PORT, '127.0.0.1');
+  server.once('listening', onListening);
+  server.once('error', (err) => {
+    console.error(`❌ ${err.message}`);
+    process.exit(1);
   });
 }

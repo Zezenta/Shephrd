@@ -53,6 +53,7 @@ ALLOWED_SENDER_IDS = {
     if bare_whatsapp_id(v)
 }
 
+# A URL, or unix:/path/to/bridge.sock when other users share the machine
 BRIDGE_BASE_URL = os.environ.get("WHATSAPP_BRIDGE_URL", "http://127.0.0.1:3100")
 HERDR_SOCK_PATH = os.path.expanduser(os.environ.get("HERDR_SOCK_PATH", "~/.config/herdr/herdr.sock"))
 CLAUDE_PROJECTS_DIR = os.path.join(
@@ -71,6 +72,11 @@ IGNORED_CWDS = {
 
 WEBHOOK_PORT = int(os.environ.get("SHEPHERD_WEBHOOK_PORT", 3150))
 WEBHOOK_URL = os.environ.get("SHEPHERD_WEBHOOK_URL", f"http://127.0.0.1:{WEBHOOK_PORT}/webhook")
+
+# Unix socket to listen on instead of the port; its folder must be private (0700)
+WEBHOOK_SOCKET = os.path.expanduser(os.environ.get("SHEPHERD_WEBHOOK_SOCKET", "").strip())
+if WEBHOOK_SOCKET:
+    WEBHOOK_URL = "http://localhost/webhook"
 
 WEBHOOK_TOKEN_FILE = os.path.expanduser(
     os.environ.get("SHEPHERD_WEBHOOK_TOKEN_FILE", "~/.config/herdr/shepherd_webhook.token")
