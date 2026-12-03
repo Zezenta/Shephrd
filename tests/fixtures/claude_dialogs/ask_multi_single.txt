@@ -1,0 +1,18 @@
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☐ Extras  ✔ Submit  →
+
+¿Qué extras?
+
+❯ 1. [ ] Tests
+         Pruebas automatizadas del proyecto.
+  2. [ ] Docs
+         Documentación del proyecto.
+  3. [ ] CI
+         Integración continua que ejecuta las comprobaciones automáticamente.
+  4. [ ] Type something
+     Submit
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+───────────────────────────────────────────────────────────────────────────────────────────────────────── crear-funcion-saludar ─

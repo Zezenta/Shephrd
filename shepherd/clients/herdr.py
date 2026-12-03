@@ -19,6 +19,14 @@ IMAGE_PASTE_SETTLE_SECONDS = 1.0
 IMAGE_PASTE_SETTLE_PER_IMAGE = 0.25
 DEFAULT_IMAGE_TEXT = "Mira las imágenes adjuntas."
 
+# Keys sent in one go are partly lost by agents' dialogs: they go one at a time
+KEY_GAP_SECONDS = 0.3
+
+
+def _is_cli_error(out: str) -> bool:
+    """`herdr agent read` prints a JSON error (e.g. history unreadable while blocked) instead of text."""
+    return out.lstrip().startswith('{"error"')
+
 
 def image_prompt_text(agent_kind: str | None, images: list[str], text: str) -> str:
     """Prompt text that accompanies the images, as it will appear in the agent's transcript."""
@@ -177,7 +185,43 @@ class HerdrClient:
             _, out, _ = await self._run_cli(
                 "agent", "read", target, "--source", "recent-unwrapped", "--lines", str(lines)
             )
+            if _is_cli_error(out):
+                logger.debug(f"herdr agent read {target}: {out.strip()[:200]}")
+                return ""
             return out
         except Exception as e:
             logger.error(f"Error reading agent pane {target}: {e!r}")
             return ""
+
+    async def read_screen(self, target: str) -> str:
+        """What the pane shows right now; the only readable source while a dialog is open."""
+        try:
+            code, out, err = await self._run_cli("agent", "read", target, "--source", "visible")
+            if code != 0 or _is_cli_error(out):
+                logger.debug(f"herdr agent read --source visible {target} failed: {(err or out).strip()[:200]}")
+                return ""
+            return out
+        except Exception as e:
+            logger.error(f"Error reading the screen of {target}: {e!r}")
+            return ""
+
+    async def type_text(self, target: str, text: str) -> bool:
+        """Types text into a pane without submitting it."""
+        try:
+            code, _, err = await self._run_cli("pane", "send-text", target, text)
+            if code != 0:
+                logger.warning(f"herdr pane send-text {target} failed: {err.strip()[:200]}")
+            return code == 0
+        except Exception as e:
+            logger.error(f"Error typing into {target}: {e!r}")
+            return False
+
+    async def run_key_steps(self, target: str, steps: list[tuple[str, str]]) -> bool:
+        """Presses keys and types text in order, one step at a time; stops at the first failure."""
+        for i, (kind, value) in enumerate(steps):
+            if i:
+                await asyncio.sleep(KEY_GAP_SECONDS)
+            ok = await (self.type_text(target, value) if kind == "text" else self.send_keys_agent(target, value))
+            if not ok:
+                return False
+        return True

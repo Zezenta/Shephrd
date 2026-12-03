@@ -1,0 +1,15 @@
+❯ Usa AskUserQuestion con DOS preguntas en una sola llamada: 1) '¿Qué features quieres?' de selección MÚLTIPLE (multiSelect
+  true) con opciones Login, Pagos, Chat. 2) '¿Qué base de datos?' de selección única con Postgres y SQLite. No hagas nada más.
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☒ Features  ☒ Base de datos  ✔ Submit  →
+
+Review your answers
+
+ ● ¿Qué features quieres?
+   → Login, Chat
+ ● ¿Qué base de datos?
+   → SQLite
+
+❯ 1. Submit answers
+  2. Cancel

@@ -44,9 +44,12 @@ def extract_desktop_prompt(raw_output: str) -> str | None:
 
 
 def extract_question_dialog(raw_output: str) -> str:
-    """Extracts the blocking question dialog from recent terminal lines."""
-    lines = [l.strip() for l in raw_output.splitlines() if l.strip()]
-    return "\n".join(lines[-8:]) if lines else "Agent is waiting for input."
+    """The end of a screen showing a dialog Shepherd cannot parse, without the box rules."""
+    lines = [
+        l.strip() for l in strip_terminal_escapes(raw_output or "").splitlines()
+        if l.strip() and not set(l.strip()) <= set("─━▔╌")
+    ]
+    return "\n".join(lines[-15:]) if lines else "Agent is waiting for input."
 
 
 def strip_terminal_escapes(text: str) -> str:

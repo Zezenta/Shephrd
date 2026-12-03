@@ -432,6 +432,10 @@ class CommandHandlers:
             f"• `//comando`: envía `/comando` al agente sin que Shepherd lo intercepte (ej. `//clear` en Claude).\n\n"
             f"🖼️ Las imágenes se agrupan unos segundos y se adjuntan al agente en un solo mensaje, junto con el texto o audio que envíes después. `/stop` y `/clear` descartan las pendientes.\n\n"
             f"🎙️ Las notas de voz se transcriben y se envían como prompt (nunca como comando).\n\n"
+            f"🔐 Cuando el agente pide permiso, hace una pregunta o propone un plan, llega aquí con sus opciones numeradas. "
+            f"Responde con el número (`2`), con varios en selección múltiple (`1 3`), con `3 <texto>` para añadir instrucciones, "
+            f"o escribe directamente tu respuesta o lo que debe cambiar. También vale `sí` / `no` y por nota de voz. "
+            f"`/keys esc` cancela el diálogo.\n\n"
             f"Cualquier otro mensaje se enviará directamente como prompt al agente."
         )
         await self.whatsapp.send_message(chat_id, msg)

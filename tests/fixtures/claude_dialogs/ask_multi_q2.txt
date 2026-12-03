@@ -1,0 +1,12 @@
+
+¿Qué base de datos?
+
+❯ 1. Postgres
+     Servidor relacional robusto, ideal para proyectos que crecen.
+  2. SQLite
+     Base de datos en un solo archivo, sin servidor, ideal para proyectos pequeños.
+  3. Type something.
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel

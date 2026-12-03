@@ -19,11 +19,11 @@ class TestParsers(unittest.TestCase):
         self.assertEqual(prompt, "write a python test")
 
     def test_extract_question_dialog(self):
-        output = "\n".join([f"Dialog line {i}" for i in range(15)])
+        output = "\n".join([f"Dialog line {i}" for i in range(20)] + ["─" * 40])
         question = extract_question_dialog(output)
         lines = question.splitlines()
-        self.assertEqual(len(lines), 8)
-        self.assertEqual(lines[-1], "Dialog line 14")
+        self.assertEqual(len(lines), 15)
+        self.assertEqual(lines[-1], "Dialog line 19")
 
     def test_is_terminal_working_spinners(self):
         working_out = "Agent thinking...\n○ Running bash tool"

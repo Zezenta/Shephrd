@@ -460,3 +460,55 @@ def get_agent_history_mtime(agent_kind: str, session_id: str | None) -> float:
         except OSError:
             continue
     return latest
+
+
+def get_claude_pending_tool_uses(session_id: str | None, tail_bytes: int = 512 * 1024) -> list[dict]:
+    """Tool calls of a Claude session without a result yet, oldest first (several when run in parallel)."""
+    path = find_claude_transcript(session_id) if session_id else None
+    if not path:
+        return []
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - tail_bytes))
+            raw = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+
+    pending: dict[str, dict] = {}
+    for line in raw.splitlines():
+        if '"tool_use' not in line and '"tool_result' not in line:
+            continue
+        try:
+            data = json.loads(line)
+        except Exception:
+            continue  # also the first, partial line of the tail
+        if data.get("isSidechain"):
+            continue
+        content = (data.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use" and data.get("type") == "assistant":
+                pending[block.get("id")] = block
+            elif block.get("type") == "tool_result":
+                pending.pop(block.get("tool_use_id"), None)
+    return list(pending.values())
+
+
+def get_claude_plan(session_id: str | None) -> str:
+    """The plan file of a Claude session: what its plan approval dialog shows, revisions included."""
+    if not session_id:
+        return ""
+    plans_dir = os.path.join(os.path.dirname(CLAUDE_PROJECTS_DIR), "plans")
+    matches = glob.glob(os.path.join(glob.escape(plans_dir), f"*{glob.escape(session_id)}.md"))
+    if not matches:
+        return ""
+    try:
+        with open(max(matches, key=os.path.getmtime), "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""

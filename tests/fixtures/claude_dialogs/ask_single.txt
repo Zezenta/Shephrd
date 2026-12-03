@@ -1,0 +1,18 @@
+❯ Usa la herramienta AskUserQuestion para hacerme UNA pregunta de selección única: '¿Qué lenguaje prefieres?' con 3 opciones
+  (Python, Rust, Go), cada una con una descripción corta. No hagas nada más.
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Lenguaje
+
+¿Qué lenguaje prefieres?
+
+❯ 1. Python
+     Sintaxis sencilla y amplio ecosistema para scripting, datos e IA.
+  2. Rust
+     Alto rendimiento y seguridad de memoria, con una curva de aprendizaje más exigente.
+  3. Go
+     Simple, rápido de compilar y muy usado para servicios y herramientas de red.
+  4. Type something.
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

@@ -81,7 +81,7 @@ class TestHerdrOutage(_Case):
 
         with mock.patch("asyncio.create_subprocess_exec", hang):
             with self.assertRaises(asyncio.TimeoutError):
-                await HerdrClient("/nope")._run_cli("agent", "list", timeout=0.1)
+                await HerdrClient("/nope").real_run_cli("agent", "list", timeout=0.1)
 
     async def test_outage_keeps_agents_online_and_real_exit_does_not(self):
         self.coord.check_bridge_health = AsyncMock()

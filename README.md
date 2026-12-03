@@ -18,6 +18,7 @@ herdr-whatsapp/
 │   ├── registry.py           # Atomic JSON registry persistence
 │   ├── coordinator.py        # Core ShepherdCoordinator orchestration
 │   ├── commands.py           # WhatsApp command handlers (`@command(...)`)
+│   ├── dialogs.py            # Agent dialogs (permissions, questions, plans) and their answers
 │   ├── clients/
 │   │   ├── __init__.py
 │   │   ├── herdr.py          # Herdr UNIX socket & CLI async client
@@ -28,7 +29,9 @@ herdr-whatsapp/
 │       └── terminal.py       # ANSI stripper, thought filter, prompt extractor & idle detector
 ├── tests/                    # Automated test suite
 │   ├── __init__.py
+│   ├── fixtures/claude_dialogs/  # Real Claude Code dialog screens
 │   ├── test_coordinator.py
+│   ├── test_dialogs.py
 │   ├── test_herdr_client.py
 │   ├── test_claude_history.py
 │   ├── test_images.py
@@ -95,7 +98,13 @@ herdr-whatsapp/
 8. **Voice notes**:
    - A WhatsApp voice note is transcribed, echoed in the group (`🎙️`) and sent to the agent as a prompt. It is never run as a Shepherd command.
    - OpenAI (`whisper-1`) is used when a key is set. Without a key, or if OpenAI fails in any way (network, quota, timeout), the audio is transcribed locally with `faster-whisper`, using models already downloaded: `large-v3-turbo`, then `small`.
-9. **Images**:
+9. **Dialogs (permissions, questions, plans)**:
+   - Every choice dialog an agent shows reaches the group with its options numbered: tool permissions (Bash, edits, new files, MCP...), Claude's questions (single and multiple choice, several questions in a row, previews, the review screen), plan approval and the trust-folder prompt.
+   - The full command, diff, new file or plan comes from Claude's transcript and plan file, since the screen cuts them off. A dialog that follows another one without the agent leaving "blocked" is sent too, and so is a plan approval Herdr reports as idle.
+   - Reply with the number (`2`), several numbers in a multiple choice (`1 3`, `1 4 <text>` for the typed option), `N <text>` to add instructions to a permission, or just text: it answers "Type something", becomes the change requested to a plan, or rejects a permission with that instruction. `sí` / `no` and voice notes work too.
+   - Before pressing anything Shepherd checks that the dialog on screen is still the one answered; if it changed, the new one is sent and nothing is pressed. Keys go one at a time, and a dialog that did not react is reported.
+   - Dialogs Shepherd does not recognize are sent as they look on screen; a reply is typed into the agent, and `/keys` sends keys (`/keys esc`, `/keys down`, `/keys enter`).
+10. **Images**:
    - Send one or several images: Shepherd waits until 5 quiet seconds pass (`SHEPHERD_IMAGE_WAIT`) and submits them as one prompt, together with captions and any text or voice note sent meanwhile.
    - Claude Code, Codex and Agy receive them as native attachments, as if pasted in Herdr. Other agents receive the file paths.
    - `/stop` and `/clear` discard images still waiting. JPG, PNG, WebP and GIF are supported, also when sent as a document.

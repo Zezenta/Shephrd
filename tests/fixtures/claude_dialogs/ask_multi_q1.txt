@@ -1,0 +1,18 @@
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☐ Features  ☐ Base de datos  ✔ Submit  →
+
+¿Qué features quieres?
+
+❯ 1. [ ] Login
+         Inicio de sesión y gestión de usuarios.
+  2. [ ] Pagos
+         Cobro de pagos y gestión de transacciones.
+  3. [ ] Chat
+         Mensajería en tiempo real entre usuarios.
+  4. [ ] Type something
+     Next
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel

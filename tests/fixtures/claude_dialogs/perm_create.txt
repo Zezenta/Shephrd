@@ -1,0 +1,18 @@
+   7
+   8 def saludar(nombre="mundo", idioma="es"):
+   9     """Devuelve un saludo para `nombre` en el `idioma` indicado."""
+  10     if idioma not in SALUDOS:
+  11         raise ValueError(f"Idioma no soportado: {idioma}")
+  12     return f"{SALUDOS[idioma]}, {nombre}!"
+  13
+  14
+  15 if __name__ == "__main__":
+  16     print(saludar())
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to create saludo.py?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)
+   3. No
+ ↑ 10 more lines
+ Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt
+───────────────────────────────────────────────────────────────────────────────────────────────────────── crear-funcion-saludar ─
