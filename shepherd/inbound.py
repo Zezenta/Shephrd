@@ -8,7 +8,7 @@ import asyncio
 import logging
 import time
 
-from shepherd.config import IMAGE_WAIT_SECONDS, bare_whatsapp_id
+from shepherd.config import IMAGE_WAIT_SECONDS, PLATFORM_NAME, bare_whatsapp_id, is_group_chat
 from shepherd.clients.herdr import image_prompt_text
 from shepherd.images import ImageBatch, image_caption, image_path, is_image_message
 from shepherd.parsers.history import has_transcript
@@ -60,29 +60,29 @@ class InboundMessages:
             return cmd, parts[1:]
         return None
 
-    def accept_whatsapp_message(self, data: dict) -> bool:
+    def accept_message(self, data: dict) -> bool:
         """Says at once whether Shepherd owns this message, and processes it in the background."""
         chat_id = data.get("chatId")
-        if not chat_id or not chat_id.endswith("@g.us"):
+        if not is_group_chat(chat_id):
             return False
         if not self.registry.get_by_group_jid(chat_id)[1]:
             return False
-        self._spawn(self._process_whatsapp_message(chat_id, data))
+        self._spawn(self._process_message(chat_id, data))
         return True
 
-    async def _process_whatsapp_message(self, chat_id: str, data: dict):
+    async def _process_message(self, chat_id: str, data: dict):
         try:
-            await self.handle_whatsapp_message(data)
+            await self.handle_message(data)
         except Exception:
             logger.exception(f"Error processing WhatsApp message from {chat_id}")
-            await self.whatsapp.send_message(
+            await self.chat.send_message(
                 chat_id, "❌ *[Shepherd]* Internal error processing that message. Check `/logs`."
             )
 
-    async def handle_whatsapp_message(self, data: dict) -> bool:
+    async def handle_message(self, data: dict) -> bool:
         """Handles incoming messages sent from WhatsApp into one of the agent groups."""
         chat_id = data.get("chatId")
-        if not chat_id or not chat_id.endswith("@g.us"):
+        if not is_group_chat(chat_id):
             return False
 
         fp, entry = self.registry.get_by_group_jid(chat_id)
@@ -138,7 +138,7 @@ class InboundMessages:
         return True
 
     async def _reply_offline(self, chat_id: str, entry: dict):
-        await self.whatsapp.send_message(
+        await self.chat.send_message(
             chat_id,
             f"⚠️ *[Shepherd]* Agent *{entry.get('group_name')}* is currently offline (no active terminal pane attached).\n"
             f"Start or resume this agent in Herdr to reconnect."
@@ -179,19 +179,19 @@ class InboundMessages:
 
         path = next(iter(data.get("mediaUrls") or []), None)
         if not path:
-            await self.whatsapp.send_message(
-                chat_id, "❌ *[Shepherd]* The audio could not be downloaded from WhatsApp. Please send it again."
+            await self.chat.send_message(
+                chat_id, f"❌ *[Shepherd]* The audio could not be downloaded from {PLATFORM_NAME}. Please send it again."
             )
             return None
 
-        self._spawn(self.whatsapp.send_typing(chat_id, "composing"))
+        self._spawn(self.chat.send_typing(chat_id, "composing"))
         started = time.monotonic()
         try:
             transcript = await self.transcriber.transcribe(path)
         except TranscriptionError as e:
             logger.error(f"Could not transcribe voice note for {chat_id}: {e}")
-            self._spawn(self.whatsapp.send_typing(chat_id, "paused"))
-            await self.whatsapp.send_message(
+            self._spawn(self.chat.send_typing(chat_id, "paused"))
+            await self.chat.send_message(
                 chat_id, f"❌ *[Shepherd]* Could not transcribe the audio: {e}. It was not sent to the agent."
             )
             return None
@@ -200,8 +200,8 @@ class InboundMessages:
         text = " ".join(transcript.text.split())
         logger.info(f"Transcribed voice note with {transcript.engine} in {time.monotonic() - started:.1f}s")
         if not text:
-            self._spawn(self.whatsapp.send_typing(chat_id, "paused"))
-            await self.whatsapp.send_message(
+            self._spawn(self.chat.send_typing(chat_id, "paused"))
+            await self.chat.send_message(
                 chat_id, "🎙️ *[Shepherd]* No speech detected in the audio. It was not sent to the agent."
             )
             return None
@@ -224,12 +224,12 @@ class InboundMessages:
                 batch = self._image_batches[chat_id] = ImageBatch()
                 self._extend_batch(batch, text=caption, image=path)
                 batch.task = self._spawn(self._send_image_batch(chat_id, batch))
-                self._spawn(self.whatsapp.send_typing(chat_id, "composing"))
+                self._spawn(self.chat.send_typing(chat_id, "composing"))
             elif batch:
                 self._extend_batch(batch, text=caption, image=path)
         if not path:
             logger.warning(f"Unusable image for {chat_id} ({data.get('mime')}, {len(data.get('mediaUrls') or [])} files)")
-            await self.whatsapp.send_message(
+            await self.chat.send_message(
                 chat_id,
                 "❌ *[Shepherd]* One image could not be downloaded or has an unsupported format "
                 "(JPG, PNG, WebP and GIF work). Please send it again."
@@ -255,7 +255,7 @@ class InboundMessages:
                 await self._route_prompt(chat_id, batch.text, batch.images)
         except Exception:
             logger.exception(f"Error sending images to the agent of {chat_id}")
-            await self.whatsapp.send_message(chat_id, "❌ *[Shepherd]* Internal error sending the images. Check `/logs`.")
+            await self.chat.send_message(chat_id, "❌ *[Shepherd]* Internal error sending the images. Check `/logs`.")
 
     async def _discard_image_batch(self, chat_id: str):
         batch = self._image_batches.pop(chat_id, None)
@@ -264,7 +264,7 @@ class InboundMessages:
         count = len(batch.images)
         batch.images.clear()
         batch.flush()
-        await self.whatsapp.send_message(chat_id, f"🗑️ *[Shepherd]* Discarded {count} image(s) waiting to be sent.")
+        await self.chat.send_message(chat_id, f"🗑️ *[Shepherd]* Discarded {count} image(s) waiting to be sent.")
 
     async def _route_prompt(self, chat_id: str, body: str, images: list[str] | None = None):
         """Delivers a prompt to the agent bound to a group, after checking it is the right one."""
@@ -285,7 +285,7 @@ class InboundMessages:
         # Safety check: verify live agent in target_pane matches expected agent_kind
         agents = await self._list_agents()
         if agents is None:
-            await self.whatsapp.send_message(
+            await self.chat.send_message(
                 chat_id, "⚠️ *[Shepherd]* Herdr is not responding. The prompt was not sent; try again shortly."
             )
             return
@@ -295,7 +295,7 @@ class InboundMessages:
             entry["active_pane_id"] = None
             self.registry.save()
             running_what = live_agent.get("agent") if live_agent else "nothing"
-            await self.whatsapp.send_message(
+            await self.chat.send_message(
                 chat_id,
                 f"⚠️ *[Shepherd]* Agent *{entry.get('group_name')}* is no longer active in pane `{target_pane}` "
                 f"(currently running: *{running_what}*).\n"
@@ -308,7 +308,7 @@ class InboundMessages:
             return
 
         if images and live_agent.get("agent_status") == "blocked":
-            await self.whatsapp.send_message(
+            await self.chat.send_message(
                 chat_id,
                 f"⚠️ *[Shepherd]* The agent is waiting for an answer, so {len(images)} image(s) were not sent. "
                 f"Answer it first and send them again."
@@ -341,7 +341,7 @@ class InboundMessages:
         self.registry.save()
 
         # Immediately set writing presence so user sees feedback right away
-        self._spawn(self.whatsapp.send_typing(chat_id, "composing"))
+        self._spawn(self.chat.send_typing(chat_id, "composing"))
 
         if not has_transcript(agent_kind, entry.get("session_id")):
             # Its answer will be what appears on screen after this point
@@ -352,7 +352,7 @@ class InboundMessages:
         else:
             ok = await self.herdr.prompt_agent(target_pane, body)
         if ok and images:
-            await self.whatsapp.send_message(chat_id, f"🖼️ _{len(images)} image(s) sent to the agent_")
+            await self.chat.send_message(chat_id, f"🖼️ _{len(images)} image(s) sent to the agent_")
         elif not ok:
             logger.error(f"Failed to deliver WhatsApp prompt to pane '{target_pane}'")
             entry["wa_in_flight"] = False
@@ -360,8 +360,8 @@ class InboundMessages:
             entry["last_typing_sent"] = 0
             self._consume_pending_prompt(entry, p_hash)
             self.registry.save()
-            self._spawn(self.whatsapp.send_typing(chat_id, "paused"))
-            await self.whatsapp.send_message(
+            self._spawn(self.chat.send_typing(chat_id, "paused"))
+            await self.chat.send_message(
                 chat_id,
                 f"❌ *[Shepherd]* Could not deliver the prompt to pane `{target_pane}`. "
                 f"Check the agent in Herdr and try again."

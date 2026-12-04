@@ -41,15 +41,58 @@ USER_PHONE = os.environ.get("SHEPHERD_USER_PHONE", "")
 USER_LID = os.environ.get("SHEPHERD_USER_LID", "")
 
 
+# Where the agents' chats live: whatsapp (a community), telegram (a forum group) or discord (a server)
+CHAT_PLATFORM = os.environ.get("SHEPHERD_PLATFORM", "whatsapp").strip().lower() or "whatsapp"
+PLATFORM_NAMES = {"whatsapp": "WhatsApp", "telegram": "Telegram", "discord": "Discord"}
+PLATFORM_NAME = PLATFORM_NAMES.get(CHAT_PLATFORM, CHAT_PLATFORM)
+
+# Telegram: a bot that is an admin of a group with topics; one topic per agent
+TELEGRAM_BOT_TOKEN = (
+    os.environ.get("SHEPHERD_TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN") or ""
+).strip()
+TELEGRAM_CHAT_ID = os.environ.get("SHEPHERD_TELEGRAM_CHAT_ID", "").strip()
+TELEGRAM_USER_ID = os.environ.get("SHEPHERD_TELEGRAM_USER_ID", "").strip()
+TELEGRAM_API_URL = os.environ.get("SHEPHERD_TELEGRAM_API_URL", "https://api.telegram.org").rstrip("/")
+
+# Discord: a bot in a server; one channel per agent, inside a category
+DISCORD_BOT_TOKEN = (
+    os.environ.get("SHEPHERD_DISCORD_BOT_TOKEN") or os.environ.get("DISCORD_BOT_TOKEN") or ""
+).strip()
+DISCORD_GUILD_ID = os.environ.get("SHEPHERD_DISCORD_GUILD_ID", "").strip()
+DISCORD_CATEGORY_ID = os.environ.get("SHEPHERD_DISCORD_CATEGORY_ID", "").strip()
+DISCORD_USER_ID = os.environ.get("SHEPHERD_DISCORD_USER_ID", "").strip()
+DISCORD_API_URL = os.environ.get("SHEPHERD_DISCORD_API_URL", "https://discord.com/api/v10").rstrip("/")
+
+# Files received on Telegram or Discord (voice notes, images), readable by this user only
+MEDIA_DIR = os.path.expanduser(os.environ.get("SHEPHERD_MEDIA_DIR", "~/.cache/shepherd/media"))
+
+# Prefixes of sender and chat ids outside WhatsApp
+PLATFORM_ID_PREFIXES = ("tg:", "dc:")
+
+
 def bare_whatsapp_id(value: str) -> str:
-    """'593...:12@s.whatsapp.net' -> '593...'; device suffix and domain removed."""
-    return (value or "").strip().split("@", 1)[0].split(":", 1)[0]
+    """'593...:12@s.whatsapp.net' -> '593...'; device suffix and domain removed.
+
+    Telegram and Discord ids ("tg:123", "dc:456") are kept whole."""
+    value = (value or "").strip()
+    if value.startswith(PLATFORM_ID_PREFIXES):
+        return value
+    return value.split("@", 1)[0].split(":", 1)[0]
+
+
+def is_group_chat(chat_id: str) -> bool:
+    """True for the chats agents live in: WhatsApp groups, Telegram topics, Discord channels."""
+    return bool(chat_id) and (chat_id.endswith("@g.us") or chat_id.startswith(PLATFORM_ID_PREFIXES))
 
 
 # Only these senders may prompt agents or run commands (/sh included).
 ALLOWED_SENDER_IDS = {
     bare_whatsapp_id(v)
-    for v in [USER_PHONE, USER_LID, *os.environ.get("SHEPHERD_ALLOWED_SENDERS", "").split(",")]
+    for v in [
+        USER_PHONE, USER_LID, *os.environ.get("SHEPHERD_ALLOWED_SENDERS", "").split(","),
+        f"tg:{TELEGRAM_USER_ID}" if TELEGRAM_USER_ID else "",
+        f"dc:{DISCORD_USER_ID}" if DISCORD_USER_ID else "",
+    ]
     if bare_whatsapp_id(v)
 }
 
@@ -185,3 +228,28 @@ STT_PROMPT = os.environ.get(
 
 LOG_LEVEL = os.environ.get("SHEPHERD_LOG_LEVEL", "INFO").upper()
 LOG_FILE = os.path.expanduser(os.environ.get("SHEPHERD_LOG_FILE", "~/.config/herdr/shepherd.log"))
+
+
+def config_problems() -> list[str]:
+    """What is missing for the chosen platform to work, as messages for the log."""
+    problems = []
+    if CHAT_PLATFORM == "whatsapp":
+        if not (USER_PHONE or USER_LID):
+            problems.append("SHEPHERD_USER_PHONE / SHEPHERD_USER_LID are not set: every message will be ignored")
+        if not COMMUNITY_JID:
+            problems.append("SHEPHERD_COMMUNITY_JID is not set: new groups cannot be created")
+    elif CHAT_PLATFORM == "telegram":
+        for name, value in [("SHEPHERD_TELEGRAM_BOT_TOKEN", TELEGRAM_BOT_TOKEN),
+                            ("SHEPHERD_TELEGRAM_CHAT_ID", TELEGRAM_CHAT_ID),
+                            ("SHEPHERD_TELEGRAM_USER_ID", TELEGRAM_USER_ID)]:
+            if not value:
+                problems.append(f"{name} is not set")
+    elif CHAT_PLATFORM == "discord":
+        for name, value in [("SHEPHERD_DISCORD_BOT_TOKEN", DISCORD_BOT_TOKEN),
+                            ("SHEPHERD_DISCORD_GUILD_ID", DISCORD_GUILD_ID),
+                            ("SHEPHERD_DISCORD_USER_ID", DISCORD_USER_ID)]:
+            if not value:
+                problems.append(f"{name} is not set")
+    else:
+        problems.append(f"SHEPHERD_PLATFORM={CHAT_PLATFORM!r} is not whatsapp, telegram or discord")
+    return problems

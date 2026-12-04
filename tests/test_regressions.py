@@ -35,9 +35,9 @@ class _CoordinatorCase(unittest.IsolatedAsyncioTestCase):
             self.sent.extend(chunks)
             return True
 
-        self.coord.whatsapp.send_message = send
-        self.coord.whatsapp.send_message_chunks = send_chunks
-        self.coord.whatsapp.send_typing = AsyncMock(return_value=True)
+        self.coord.chat.send_message = send
+        self.coord.chat.send_message_chunks = send_chunks
+        self.coord.chat.send_typing = AsyncMock(return_value=True)
         self.sender_patch = patch_coordinator("ALLOWED_SENDER_IDS", {OWNER})
         self.sender_patch.start()
 
@@ -96,7 +96,7 @@ class TestIncomingMessages(_CoordinatorCase):
     async def test_unauthorized_sender_is_ignored(self):
         self.register()
         self.coord.herdr.send_keys_agent = AsyncMock()
-        handled = await self.coord.handle_whatsapp_message(self.msg("/sh id", sender="111111@s.whatsapp.net"))
+        handled = await self.coord.handle_message(self.msg("/sh id", sender="111111@s.whatsapp.net"))
         self.assertTrue(handled)
         self.assertEqual(self.sent, [])
         self.coord.herdr.prompt_agent.assert_not_called()
@@ -104,46 +104,46 @@ class TestIncomingMessages(_CoordinatorCase):
     async def test_lid_with_device_suffix_is_authorized(self):
         self.register()
         with patch_coordinator("ALLOWED_SENDER_IDS", {"65987"}):
-            await self.coord.handle_whatsapp_message(self.msg("hola", sender="65987:3@lid"))
+            await self.coord.handle_message(self.msg("hola", sender="65987:3@lid"))
         self.coord.herdr.prompt_agent.assert_awaited_once_with("w1:p1", "hola")
 
     async def test_prompt_with_keyword_goes_to_agent(self):
         self.register()
-        await self.coord.handle_whatsapp_message(self.msg("run the tests please"))
+        await self.coord.handle_message(self.msg("run the tests please"))
         self.coord.herdr.prompt_agent.assert_awaited_once_with("w1:p1", "run the tests please")
 
     async def test_double_slash_passes_command_to_agent(self):
         self.register()
-        await self.coord.handle_whatsapp_message(self.msg("//clear"))
+        await self.coord.handle_message(self.msg("//clear"))
         self.coord.herdr.prompt_agent.assert_awaited_once_with("w1:p1", "/clear")
 
     async def test_failed_prompt_delivery_is_reported(self):
         entry = self.register()
         self.coord.herdr.prompt_agent = AsyncMock(return_value=False)
-        await self.coord.handle_whatsapp_message(self.msg("do it"))
+        await self.coord.handle_message(self.msg("do it"))
         self.assertIn("Could not deliver", self.sent[-1])
         self.assertFalse(entry["awaiting_turn_completion"])
         self.assertEqual(entry["pending_wa_prompts"], [])
 
     async def test_read_outside_workspace_is_refused(self):
         self.register()
-        await self.coord.handle_whatsapp_message(self.msg("/read /etc/passwd"))
+        await self.coord.handle_message(self.msg("/read /etc/passwd"))
         self.assertIn("outside the workspace", self.sent[-1])
-        await self.coord.handle_whatsapp_message(self.msg("/read ../../etc/passwd"))
+        await self.coord.handle_message(self.msg("/read ../../etc/passwd"))
         self.assertIn("outside the workspace", self.sent[-1])
 
     async def test_read_inside_workspace_works(self):
         self.register()
         with open(os.path.join(self.tmp.name, "notes.txt"), "w") as f:
             f.write("hello")
-        await self.coord.handle_whatsapp_message(self.msg("/read notes.txt"))
+        await self.coord.handle_message(self.msg("/read notes.txt"))
         self.assertIn("hello", self.sent[-1])
 
     async def test_sh_timeout_kills_child_processes(self):
         self.register()
         marker = os.path.join(self.tmp.name, "late")
         with mock.patch("asyncio.wait_for", side_effect=asyncio.TimeoutError):
-            await self.coord.handle_whatsapp_message(self.msg(f"/sh (sleep 1; touch {marker}) & sleep 30"))
+            await self.coord.handle_message(self.msg(f"/sh (sleep 1; touch {marker}) & sleep 30"))
         self.assertIn("Timed Out", self.sent[-1])
         await asyncio.sleep(1.5)
         self.assertFalse(os.path.exists(marker), "background child survived the timeout")
@@ -204,7 +204,7 @@ class TestSyncAgents(_CoordinatorCase):
     def setUp(self):
         super().setUp()
         self.coord.check_bridge_health = AsyncMock(return_value=True)
-        self.coord.whatsapp.get_groups = AsyncMock(return_value={"success": True, "groups": {}})
+        self.coord.chat.get_groups = AsyncMock(return_value={"success": True, "groups": {}})
         self.coord.herdr.get_snapshot = AsyncMock(return_value={
             "workspaces": [{"workspace_id": "wV", "label": "HOLY WAR"}],
             "tabs": [{"tab_id": "wV:t4", "workspace_id": "wV", "number": 4}],
@@ -216,7 +216,7 @@ class TestSyncAgents(_CoordinatorCase):
 
     async def test_split_panes_get_distinct_groups(self):
         self.coord.herdr.list_agents = AsyncMock(return_value=self.agents("wV:p3", "wV:p4"))
-        self.coord.whatsapp.create_community_group = AsyncMock(side_effect=[
+        self.coord.chat.create_community_group = AsyncMock(side_effect=[
             {"group": {"id": "g3@g.us"}}, {"group": {"id": "g4@g.us"}},
         ])
         with self.history([]):
@@ -226,17 +226,17 @@ class TestSyncAgents(_CoordinatorCase):
 
     async def test_failed_group_creation_backs_off(self):
         self.coord.herdr.list_agents = AsyncMock(return_value=self.agents("wV:p3"))
-        self.coord.whatsapp.create_community_group = AsyncMock(return_value={"error": "boom"})
+        self.coord.chat.create_community_group = AsyncMock(return_value={"error": "boom"})
         await self.coord.sync_agents()
         await self.coord.sync_agents()
-        self.assertEqual(self.coord.whatsapp.create_community_group.await_count, 1)
+        self.assertEqual(self.coord.chat.create_community_group.await_count, 1)
 
     async def test_no_group_created_without_snapshot(self):
         self.coord.herdr.list_agents = AsyncMock(return_value=self.agents("wV:p3"))
         self.coord.herdr.get_snapshot = AsyncMock(return_value={})
-        self.coord.whatsapp.create_community_group = AsyncMock()
+        self.coord.chat.create_community_group = AsyncMock()
         await self.coord.sync_agents()
-        self.coord.whatsapp.create_community_group.assert_not_called()
+        self.coord.chat.create_community_group.assert_not_called()
 
 
 class TestBridgeClient(unittest.IsolatedAsyncioTestCase):

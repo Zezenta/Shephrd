@@ -104,13 +104,13 @@ class DialogFlow:
 
             answer = parse_answer(body, dialog)
             if isinstance(answer, str):
-                await self.whatsapp.send_message(chat_id, f"⚠️ *[Shepherd]* {answer}\n\n{answer_hint(dialog)}")
+                await self.chat.send_message(chat_id, f"⚠️ *[Shepherd]* {answer}\n\n{answer_hint(dialog)}")
                 return True
 
             steps = plan_answer_keys(dialog, answer, agent_kind)
             logger.info(f"Answering {dialog.kind} dialog in pane '{pane_id}' with {answer.choices}: {steps}")
             if not await self.herdr.run_key_steps(pane_id, steps):
-                await self.whatsapp.send_message(
+                await self.chat.send_message(
                     chat_id, f"❌ *[Shepherd]* Could not send the answer to pane `{pane_id}`. Try again or use `/keys`."
                 )
                 return True
@@ -124,8 +124,8 @@ class DialogFlow:
             entry["turn_started_at"] = time.time()
             entry["last_typing_sent"] = time.time()
             self.registry.save()
-            await self.whatsapp.send_message(chat_id, f"✅ *[Shepherd]* Answered: *{answer_label(dialog, answer)}*")
-            self._spawn(self.whatsapp.send_typing(chat_id, "composing"))
+            await self.chat.send_message(chat_id, f"✅ *[Shepherd]* Answered: *{answer_label(dialog, answer)}*")
+            self._spawn(self.chat.send_typing(chat_id, "composing"))
 
             # A dialog still showing the same choices did not take the answer
             await asyncio.sleep(DIALOG_SETTLE_SECONDS)

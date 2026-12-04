@@ -104,7 +104,7 @@ class TurnWatcher:
             if status == "blocked" and prev_status != "blocked":
                 entry["awaiting_turn_completion"] = False
                 entry["last_typing_sent"] = 0
-                self._spawn(self.whatsapp.send_typing(group_jid, "paused"))
+                self._spawn(self.chat.send_typing(group_jid, "paused"))
             if check_dialog and group_jid not in self._answering:
                 await self._show_dialog(
                     group_jid, pane_id, agent_kind, sess_val or entry.get("session_id"),
@@ -139,7 +139,7 @@ class TurnWatcher:
                 entry["turn_seen_working"] = True
                 entry["turn_started_at"] = now
                 entry["last_typing_sent"] = now
-                self._spawn(self.whatsapp.send_typing(group_jid, "composing"))
+                self._spawn(self.chat.send_typing(group_jid, "composing"))
 
                 # Fallback for untracked raw panes without transcript session
                 if sent_count == 0 and not has_transcript(entry.get("agent_kind"), entry.get("session_id")):
@@ -164,7 +164,7 @@ class TurnWatcher:
                             self.registry.save()
                             if not entry.get("muted") and entry.get("notification_mode") != "compact":
                                 logger.info(f"Dispatching raw desktop [PROMPT] to WhatsApp ({group_jid}): {prompt_clean[:50]}...")
-                                await self.whatsapp.send_message(
+                                await self.chat.send_message(
                                     group_jid,
                                     f"[PROMPT]\n{prompt_clean}"
                                 )
@@ -199,7 +199,7 @@ class TurnWatcher:
                     entry["awaiting_turn_completion"] = False
                     entry["last_typing_sent"] = 0
                     entry["wa_in_flight"] = False
-                    self._spawn(self.whatsapp.send_typing(group_jid, "paused"))
+                    self._spawn(self.chat.send_typing(group_jid, "paused"))
 
                     # Fallback for untracked raw panes without session ID if not sent yet
                     before, prompt = self._turn_screens.pop(pane_id, (None, None))
@@ -225,17 +225,17 @@ class TurnWatcher:
                                     self.registry.save()
                                     logger.info(f"Sending fallback completed agent response to WhatsApp ({group_jid}): {cleaned[:60]}...")
                                     chunks = chunk_markdown(cleaned, max_chunk=MAX_MESSAGE_CHUNK)
-                                    await self.whatsapp.send_message_chunks(group_jid, chunks, delay=0.4)
+                                    await self.chat.send_message_chunks(group_jid, chunks, delay=0.4)
                 else:
                     # Still actively working: refresh typing presence every 4s
                     if now - entry.get("last_typing_sent", 0) > 4:
                         entry["last_typing_sent"] = now
-                        self._spawn(self.whatsapp.send_typing(group_jid, "composing"))
+                        self._spawn(self.chat.send_typing(group_jid, "composing"))
             else:
                 # Not awaiting completion: ensure typing presence is stopped
                 if entry.get("last_typing_sent", 0) > 0:
                     entry["last_typing_sent"] = 0
-                    self._spawn(self.whatsapp.send_typing(group_jid, "paused"))
+                    self._spawn(self.chat.send_typing(group_jid, "paused"))
 
             self.last_seen_status[pane_id] = status
             self.last_seen_seq[pane_id] = seq
@@ -258,4 +258,4 @@ class TurnWatcher:
                 self.registry.save()
                 logger.info(f"Agent '{entry.get('group_name')}' went offline (pane vacated or agent changed).")
                 if entry.get("group_jid"):
-                    self._spawn(self.whatsapp.send_typing(entry["group_jid"], "paused"))
+                    self._spawn(self.chat.send_typing(entry["group_jid"], "paused"))

@@ -1,11 +1,10 @@
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
-from enum import Enum
 
 import aiohttp
 
+from shepherd.clients.base import ChatClient, ChunksResult, SendStatus
 from shepherd.config import WEBHOOK_SOCKET
 
 logger = logging.getLogger("shepherd.clients.whatsapp")
@@ -15,32 +14,13 @@ logger = logging.getLogger("shepherd.clients.whatsapp")
 SEND_TIMEOUT_SECONDS = 70
 
 
-class SendStatus(Enum):
-    """Outcome of a send. Only SENT is truthy."""
-
-    SENT = "sent"
-    NOT_SENT = "not_sent"  # surely not delivered: safe to send again
-    UNKNOWN = "unknown"    # may have been delivered: sending again could duplicate it
-
-    def __bool__(self) -> bool:
-        return self is SendStatus.SENT
-
-
-@dataclass
-class ChunksResult:
-    """Outcome of a chunked send. Truthy when no chunk is left to send."""
-
-    done: int  # leading chunks that must not be sent again (delivered, or possibly delivered)
-    total: int
-
-    def __bool__(self) -> bool:
-        return self.done >= self.total
-
-
-class WhatsAppClient:
+class WhatsAppClient(ChatClient):
     """Client for calling the WhatsApp bridge endpoints using aiohttp."""
 
+    platform = "whatsapp"
+
     def __init__(self, base_url: str, min_send_interval: float = 0.35):
+        super().__init__()
         # unix:/path/to/bridge.sock, or a plain URL
         self._socket_path = base_url.removeprefix("unix:") if base_url.startswith("unix:") else None
         self.base_url = "http://localhost" if self._socket_path else base_url.rstrip("/")
@@ -155,22 +135,6 @@ class WhatsAppClient:
             return SendStatus.UNKNOWN
         return SendStatus.NOT_SENT
 
-    async def send_message_chunks(self, chat_id: str, chunks: list[str], delay: float = 0.5) -> ChunksResult:
-        """Sends chunks in order, stopping at the first one that surely was not delivered.
-
-        The caller can resume later with chunks[result.done:]. A chunk with an unknown
-        outcome counts as done, because repeating it could duplicate it.
-        """
-        for idx, chunk in enumerate(chunks):
-            status = await self.send_message(chat_id, chunk)
-            if not status:
-                if status is not SendStatus.UNKNOWN:
-                    return ChunksResult(done=idx, total=len(chunks))
-                logger.warning(f"Chunk {idx + 1}/{len(chunks)} to {chat_id} has an unknown outcome; not resending it.")
-            if idx < len(chunks) - 1:
-                await asyncio.sleep(delay)
-        return ChunksResult(done=len(chunks), total=len(chunks))
-
     async def send_typing(self, chat_id: str, status: str = "composing") -> bool:
         res = await self._post_json("/typing", {"chatId": chat_id, "status": status})
         return res.get("success", False)
@@ -187,3 +151,6 @@ class WhatsAppClient:
         if "error" in res:
             return False
         return res.get("status") in ("ok", "healthy", "connected") or res.get("success") is True
+
+
+__all__ = ["ChunksResult", "SendStatus", "WhatsAppClient"]

@@ -396,7 +396,7 @@ class TestDialogFlow(_Case):
             return True
 
         self.coord.herdr.run_key_steps = answered
-        await self.coord.handle_whatsapp_message(self.wa("2"))
+        await self.coord.handle_message(self.wa("2"))
         self.assertEqual(self.steps, [[("key", "2")]])
         self.assertIn("Answered: *Yes, and always allow", self.sent[-1])
         self.coord.herdr.prompt_agent.assert_not_called()
@@ -411,7 +411,7 @@ class TestDialogFlow(_Case):
             return True
 
         self.coord.herdr.run_key_steps = answered
-        await self.coord.handle_whatsapp_message(self.wa("1"))
+        await self.coord.handle_message(self.wa("1"))
         self.screen = fixture("perm_bash")  # the same command asked again
         await self.show(first=False)
         self.assertEqual(sum("*[Permission]*" in s for s in self.sent), 2)
@@ -431,39 +431,39 @@ class TestDialogFlow(_Case):
     async def test_reply_to_an_older_dialog_is_not_applied(self):
         await self.show()
         self.screen = fixture("perm_edit")  # changed before the poll loop noticed
-        await self.coord.handle_whatsapp_message(self.wa("1"))
+        await self.coord.handle_message(self.wa("1"))
         self.assertEqual(self.steps, [])
         self.assertIn("asking something else", self.sent[-1])
         self.assertIn("notas.txt", self.sent[-1])
 
     async def test_invalid_reply_explains(self):
         await self.show()
-        await self.coord.handle_whatsapp_message(self.wa("9"))
+        await self.coord.handle_message(self.wa("9"))
         self.assertEqual(self.steps, [])
         self.assertIn("There is no option 9", self.sent[-1])
 
     async def test_unchanged_dialog_is_reported(self):
         await self.show()
-        await self.coord.handle_whatsapp_message(self.wa("1"))
+        await self.coord.handle_message(self.wa("1"))
         self.assertIn("did not change", self.sent[-1])
 
     async def test_commands_still_work_while_blocked(self):
         await self.show()
-        await self.coord.handle_whatsapp_message(self.wa("/status"))
+        await self.coord.handle_message(self.wa("/status"))
         self.assertEqual(self.steps, [])
         self.assertIn("Shepherd Status", self.sent[-1])
 
     async def test_prompt_never_lands_in_a_dialog_herdr_calls_idle(self):
         self.live["agent_status"] = "idle"
         self.screen = fixture("exit_plan")  # not seen by the poll loop yet
-        await self.coord.handle_whatsapp_message(self.wa("añade tests"))
+        await self.coord.handle_message(self.wa("añade tests"))
         self.coord.herdr.prompt_agent.assert_not_called()
         self.assertIn("asking something else", self.sent[-1])
 
     async def test_prompt_to_an_idle_agent_without_dialog_is_sent(self):
         self.live["agent_status"] = "idle"
         self.screen = "● Hecho.\n❯ "
-        await self.coord.handle_whatsapp_message(self.wa("añade tests"))
+        await self.coord.handle_message(self.wa("añade tests"))
         self.coord.herdr.prompt_agent.assert_awaited_once_with("w1:p1", "añade tests")
 
     async def test_voice_note_answers_too(self):
@@ -471,7 +471,7 @@ class TestDialogFlow(_Case):
 
         await self.show()
         self.coord.transcriber.transcribe = AsyncMock(return_value=Transcript("Sí.", "openai"))
-        await self.coord.handle_whatsapp_message({**self.wa("[ptt]"), "mediaType": "ptt", "mediaUrls": ["/x.ogg"]})
+        await self.coord.handle_message({**self.wa("[ptt]"), "mediaType": "ptt", "mediaUrls": ["/x.ogg"]})
         self.assertEqual(self.steps, [[("key", "1")]])
 
     async def test_unrecognized_dialog_falls_back_to_typing(self):
@@ -479,7 +479,7 @@ class TestDialogFlow(_Case):
         await self.show()
         self.assertIn("Approval Needed", self.sent[-1])
         self.assertIn("Allow this? [y/N]", self.sent[-1])
-        await self.coord.handle_whatsapp_message(self.wa("y"))
+        await self.coord.handle_message(self.wa("y"))
         self.coord.herdr.prompt_agent.assert_awaited_once()
 
     async def test_waits_for_the_tool_call_in_the_transcript(self):
@@ -514,7 +514,7 @@ class TestDialogFlow(_Case):
         with patch_coordinator("fetch_recent_history", AsyncMock(return_value=[])):
             await self.coord.poll_agent_terminal_changes()
         self.assertTrue(any("[Plan]" in s for s in self.sent))
-        await self.coord.handle_whatsapp_message(self.wa("2"))
+        await self.coord.handle_message(self.wa("2"))
         self.assertEqual(self.steps, [[("key", "2")]])
         self.coord.herdr.prompt_agent.assert_not_called()
 

@@ -257,7 +257,7 @@ class TestVoiceMessages(_Case):
         return {**self.wa("[ptt received]"), "hasMedia": True, "mediaType": "ptt", "mediaUrls": ["/a.ogg"], **extra}
 
     async def test_voice_note_becomes_prompt_and_is_not_echoed_as_desktop_prompt(self):
-        await self.coord.handle_whatsapp_message(self.voice())
+        await self.coord.handle_message(self.voice())
         self.coord.transcriber.transcribe.assert_awaited_once_with("/a.ogg")
         self.coord.herdr.prompt_agent.assert_awaited_once_with("w1:p1", "corre los tests")
         self.assertEqual(self.sent, ["🎙️ _openai_\ncorre los tests"])
@@ -267,12 +267,12 @@ class TestVoiceMessages(_Case):
 
     async def test_spoken_word_is_never_a_command(self):
         self.coord.transcriber.transcribe = AsyncMock(return_value=Transcript("stop", "openai"))
-        await self.coord.handle_whatsapp_message(self.voice(mediaType="audio"))
+        await self.coord.handle_message(self.voice(mediaType="audio"))
         self.coord.herdr.send_keys_agent.assert_not_called()
         self.coord.herdr.prompt_agent.assert_awaited_once_with("w1:p1", "stop")
 
     async def test_unauthorized_audio_is_never_transcribed(self):
-        await self.coord.handle_whatsapp_message(self.voice(senderId="111@s.whatsapp.net"))
+        await self.coord.handle_message(self.voice(senderId="111@s.whatsapp.net"))
         self.coord.transcriber.transcribe.assert_not_called()
         self.assertEqual(self.sent, [])
 
@@ -284,11 +284,11 @@ class TestVoiceMessages(_Case):
         ]
         for data, outcome, expected in cases:
             self.coord.transcriber.transcribe = AsyncMock(side_effect=[outcome])
-            await self.coord.handle_whatsapp_message(data)
+            await self.coord.handle_message(data)
             self.assertIn(expected, self.sent[-1])
         self.entry["status"] = "offline"
         self.coord.transcriber.transcribe = AsyncMock()
-        await self.coord.handle_whatsapp_message(self.voice())
+        await self.coord.handle_message(self.voice())
         self.assertIn("offline", self.sent[-1])
         self.coord.transcriber.transcribe.assert_not_called()
         self.coord.herdr.prompt_agent.assert_not_called()
@@ -301,9 +301,9 @@ class TestVoiceMessages(_Case):
             return Transcript("primero", "local:m")
 
         self.coord.transcriber.transcribe = slow
-        self.coord.accept_whatsapp_message(self.voice())
-        self.coord.accept_whatsapp_message(self.wa("segundo"))
-        self.coord.accept_whatsapp_message(self.wa("/ping"))
+        self.coord.accept_message(self.voice())
+        self.coord.accept_message(self.wa("segundo"))
+        self.coord.accept_message(self.wa("/ping"))
         await asyncio.sleep(0.05)
         self.assertIn("Pong", self.sent[-1])
         release.set()

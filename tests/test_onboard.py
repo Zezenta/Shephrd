@@ -81,3 +81,48 @@ class TestVoiceProviders(unittest.TestCase):
         import onboard
         from shepherd.transcription import NAMES
         self.assertEqual(onboard.VOICE_PROVIDERS, NAMES)
+
+
+class TestChatPlatforms(unittest.TestCase):
+    def test_telegram_and_discord_need_no_bridge(self):
+        units = onboard.unit_texts("/usr/bin", "telegram")
+        self.assertEqual(list(units), [onboard.SHEPHERD_UNIT])
+        self.assertNotIn(onboard.BRIDGE_UNIT, units[onboard.SHEPHERD_UNIT])
+        self.assertIn("Telegram", units[onboard.SHEPHERD_UNIT])
+        whatsapp = onboard.unit_texts("/usr/bin", "whatsapp")
+        self.assertIn(f"Wants={onboard.BRIDGE_UNIT}", whatsapp[onboard.SHEPHERD_UNIT])
+
+    def test_telegram_group_is_found_by_a_shepherd_message(self):
+        answers = {
+            "getMe": [{"ok": True, "result": {"id": 9, "username": "my_bot"}}],
+            "getUpdates": [
+                {"ok": True, "result": [
+                    {"update_id": 1, "message": {"text": "hola", "chat": {"id": -5}, "from": {"id": 1}}},
+                    {"update_id": 2, "message": {"text": "/shepherd", "chat": {"id": -7, "is_forum": False},
+                                                 "from": {"id": 42}}},
+                ]},
+                {"ok": True, "result": [
+                    {"update_id": 3, "message": {"text": "/shepherd@my_bot", "chat": {"id": -100, "is_forum": True,
+                                                 "title": "Agents"}, "from": {"id": 42, "first_name": "Me"}}},
+                ]},
+                {"ok": True, "result": []},
+            ],
+            "getChatMember": [{"ok": True, "result": {"status": "administrator", "can_manage_topics": True}}],
+        }
+        calls = []
+
+        def fake(token, method, http_timeout=30, **params):
+            calls.append((method, params))
+            return (answers.get(method) or [{"ok": True, "result": True}]).pop(0)
+
+        with mock.patch.object(onboard, "telegram", fake), \
+                mock.patch.object(onboard, "run_quiet", return_value=(0, "")), \
+                mock.patch("getpass.getpass", return_value="123:tok"), \
+                mock.patch("builtins.print"):
+            result = onboard.setup_telegram({})
+        self.assertEqual(result, {
+            "SHEPHERD_PLATFORM": "telegram", "SHEPHERD_TELEGRAM_BOT_TOKEN": "123:tok",
+            "SHEPHERD_TELEGRAM_CHAT_ID": "-100", "SHEPHERD_TELEGRAM_USER_ID": "42",
+        })
+        # The /shepherd message is confirmed so Shepherd does not read it later
+        self.assertEqual(calls[-1], ("getUpdates", {"offset": 4, "timeout": 0}))

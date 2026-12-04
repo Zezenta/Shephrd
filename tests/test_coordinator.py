@@ -109,9 +109,9 @@ class TestCoordinatorRoutingSafeguards(unittest.IsolatedAsyncioTestCase):
         async def mock_send(jid, text):
             sent_messages.append((jid, text))
             return True
-        coordinator.whatsapp.send_message = mock_send
+        coordinator.chat.send_message = mock_send
 
-        handled = await coordinator.handle_whatsapp_message({
+        handled = await coordinator.handle_message({
             "chatId": "120363000000000001@g.us",
             "body": "Hello agent",
             "senderId": "593999999999@s.whatsapp.net",
@@ -142,9 +142,9 @@ class TestCoordinatorRoutingSafeguards(unittest.IsolatedAsyncioTestCase):
         async def mock_send(jid, text):
             sent_messages.append((jid, text))
             return True
-        coordinator.whatsapp.send_message = mock_send
+        coordinator.chat.send_message = mock_send
 
-        handled = await coordinator.handle_whatsapp_message({
+        handled = await coordinator.handle_message({
             "chatId": "120363000000000001@g.us",
             "body": "Hello codex",
             "senderId": "593999999999@s.whatsapp.net",
@@ -205,7 +205,7 @@ class TestCoordinatorHistorySync(unittest.IsolatedAsyncioTestCase):
         async def mock_send_chunks(jid, chunks, delay=0.4):
             sent_messages.extend(chunks)
             return True
-        coordinator.whatsapp.send_message_chunks = mock_send_chunks
+        coordinator.chat.send_message_chunks = mock_send_chunks
         coordinator.registry.save = lambda: None
 
         try:
@@ -406,9 +406,9 @@ class TestCoordinatorMultiAgentAndTabs(unittest.IsolatedAsyncioTestCase):
         async def mock_send(jid, text):
             return True
 
-        coord.whatsapp.create_community_group = mock_create_group
-        coord.whatsapp.get_groups = mock_get_groups
-        coord.whatsapp.send_message = mock_send
+        coord.chat.create_community_group = mock_create_group
+        coord.chat.get_groups = mock_get_groups
+        coord.chat.send_message = mock_send
         async def mock_sync_missing(entry, limit=10):
             return 0
         coord.sync_missing_history = mock_sync_missing
@@ -483,9 +483,9 @@ class TestCoordinatorMultiAgentAndTabs(unittest.IsolatedAsyncioTestCase):
         async def mock_send(jid, text):
             return True
 
-        coord.whatsapp.get_groups = mock_get_groups
-        coord.whatsapp.create_community_group = mock_create_group
-        coord.whatsapp.send_message = mock_send
+        coord.chat.get_groups = mock_get_groups
+        coord.chat.create_community_group = mock_create_group
+        coord.chat.send_message = mock_send
         async def mock_sync_missing(entry, limit=10):
             return 0
         coord.sync_missing_history = mock_sync_missing

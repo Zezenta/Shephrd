@@ -35,7 +35,7 @@ class _Case(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = tmp.name
         self.coord = ShepherdCoordinator(registry_file=os.path.join(tmp.name, "reg.json"))
-        wa = self.coord.whatsapp
+        wa = self.coord.chat
         wa._min_send_interval = 0
         wa.send_typing = AsyncMock(return_value=True)
         self.sent = []
@@ -101,7 +101,7 @@ class TestHerdrOutage(_Case):
     async def test_prompt_during_outage_is_reported(self):
         self.coord.herdr.list_agents = AsyncMock(return_value=None)
         self.coord.herdr.prompt_agent = AsyncMock()
-        await self.coord.handle_whatsapp_message(self.wa("hola"))
+        await self.coord.handle_message(self.wa("hola"))
         self.coord.herdr.prompt_agent.assert_not_called()
         self.assertIn("not responding", self.sent[-1])
         self.assertEqual(self.entry["status"], "online")
@@ -118,8 +118,8 @@ class TestSessionWait(_Case):
                           group_name="📁 proj (Claude)", status="offline", active_pane_id=None)
         agents[self.KEY] = self.entry
         self.coord.check_bridge_health = AsyncMock()
-        self.coord.whatsapp.get_groups = AsyncMock(return_value={"success": True, "groups": {}})
-        self.coord.whatsapp.create_community_group = AsyncMock(return_value={"group": {"id": "new@g.us"}})
+        self.coord.chat.get_groups = AsyncMock(return_value={"success": True, "groups": {}})
+        self.coord.chat.create_community_group = AsyncMock(return_value={"group": {"id": "new@g.us"}})
         self.coord.herdr.get_snapshot = AsyncMock(return_value={
             "workspaces": [{"workspace_id": "w16", "label": "proj"}],
             "tabs": [{"tab_id": "w16:t1", "workspace_id": "w16", "number": 1}],
@@ -140,7 +140,7 @@ class TestSessionWait(_Case):
         await self.tick(elapsed=7)
         self.assertEqual((self.sent, self.entry["status"]), ([], "offline"))
         await self.tick(session="s")
-        self.coord.whatsapp.create_community_group.assert_not_called()
+        self.coord.chat.create_community_group.assert_not_called()
         self.assertEqual((self.entry["status"], self.entry["active_pane_id"]), ("online", "w16:p1"))
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(list(self.coord.registry.data["agents"]), [self.KEY])
@@ -148,16 +148,16 @@ class TestSessionWait(_Case):
     async def test_same_title_is_only_reused_within_the_own_community(self):
         self.coord.registry.data["agents"].clear()
         await self.tick(session="probe")
-        title = self.coord.whatsapp.create_community_group.call_args.kwargs["subject"]
+        title = self.coord.chat.create_community_group.call_args.kwargs["subject"]
         for parent, created in (("other@g.us", 1), ("mine@g.us", 0)):
             self.coord.registry.data["agents"].clear()
-            self.coord.whatsapp.create_community_group.reset_mock()
-            self.coord.whatsapp.get_groups.return_value = {
+            self.coord.chat.create_community_group.reset_mock()
+            self.coord.chat.get_groups.return_value = {
                 "success": True, "groups": {"found@g.us": {"subject": title, "linkedParent": parent}},
             }
             with patch_coordinator("COMMUNITY_JID", "mine@g.us"):
                 await self.tick(session="probe")
-            self.assertEqual(self.coord.whatsapp.create_community_group.call_count, created)
+            self.assertEqual(self.coord.chat.create_community_group.call_count, created)
 
     async def test_sessionless_leftover_of_the_same_tab_is_not_revived(self):
         key = f"claude:{self.tmp}:w16:t1"
@@ -170,13 +170,13 @@ class TestSessionWait(_Case):
 
     async def test_group_is_created_if_no_session_ever_arrives(self):
         await self.tick()
-        self.coord.whatsapp.create_community_group.assert_not_called()
+        self.coord.chat.create_community_group.assert_not_called()
         await self.tick(elapsed=21)
-        self.coord.whatsapp.create_community_group.assert_awaited_once()
+        self.coord.chat.create_community_group.assert_awaited_once()
 
     async def test_agents_without_sessions_do_not_wait(self):
         await self.tick(kind="gemini")
-        self.coord.whatsapp.create_community_group.assert_awaited_once()
+        self.coord.chat.create_community_group.assert_awaited_once()
 
     async def test_attached_agent_survives_a_tick_without_session(self):
         await self.tick(session="s")
@@ -284,17 +284,17 @@ class TestCommands(_Case):
         for name in COMMAND_METHODS:
             before = len(self.sent)
             with mock.patch("shepherd.commands.LOG_FILE", __file__):
-                await self.coord.handle_whatsapp_message(self.wa(f"/{name} {args.get(name, '')}"))
+                await self.coord.handle_message(self.wa(f"/{name} {args.get(name, '')}"))
             self.assertGreater(len(self.sent), before, name)
         self.coord.herdr.prompt_agent.assert_not_called()
 
     async def test_keys_are_sent_separately_and_failure_is_reported(self):
         self.coord.herdr.send_keys_agent = AsyncMock(return_value=True)
-        await self.coord.handle_whatsapp_message(self.wa("/keys C-c Enter"))
+        await self.coord.handle_message(self.wa("/keys C-c Enter"))
         self.coord.herdr.send_keys_agent.assert_awaited_once_with("w1:p1", "C-c", "Enter")
         self.coord.herdr.send_keys_agent = AsyncMock(return_value=False)
         for body in ("/keys Enter", "/stop"):
-            await self.coord.handle_whatsapp_message(self.wa(body))
+            await self.coord.handle_message(self.wa(body))
             self.assertIn("Could not send", self.sent[-1])
 
     async def test_prompts_to_one_group_keep_their_order(self):
@@ -307,8 +307,8 @@ class TestCommands(_Case):
             return True
 
         self.coord.herdr.prompt_agent = prompt
-        self.assertTrue(self.coord.accept_whatsapp_message(self.wa("uno")))
-        self.assertTrue(self.coord.accept_whatsapp_message(self.wa("dos")))
+        self.assertTrue(self.coord.accept_message(self.wa("uno")))
+        self.assertTrue(self.coord.accept_message(self.wa("dos")))
         await self.coord.drain(timeout=2)
         self.assertEqual(order, ["uno", "dos"])
 
@@ -346,11 +346,11 @@ class TestWebhookEndpoint(_Case):
         await self.client.close()
 
     async def test_requires_token(self):
-        self.coord.accept_whatsapp_message = mock.Mock()
+        self.coord.accept_message = mock.Mock()
         for url in ("/webhook", "/webhook?token=", "/webhook?token=wrong", "/webhook?token=%C3%B1"):
             resp = await self.client.post(url, json=self.wa("/sh id"))
             self.assertEqual(resp.status, 403)
-        self.coord.accept_whatsapp_message.assert_not_called()
+        self.coord.accept_message.assert_not_called()
 
     async def test_slow_command_is_acknowledged_at_once(self):
         loop = asyncio.get_running_loop()

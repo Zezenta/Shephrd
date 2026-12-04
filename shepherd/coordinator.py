@@ -10,6 +10,7 @@ from shepherd.config import (
     ALLOWED_SENDER_IDS,
     bare_whatsapp_id,
     BRIDGE_BASE_URL,
+    PLATFORM_NAME,
     HERDR_SOCK_PATH,
     REGISTRY_FILE,
     MAX_MESSAGE_CHUNK,
@@ -18,7 +19,7 @@ from shepherd.config import (
 from shepherd.commands import CommandHandlers
 from shepherd.registry import ShepherdRegistry
 from shepherd.clients.herdr import HerdrClient
-from shepherd.clients.whatsapp import WhatsAppClient
+from shepherd.clients import make_chat_client
 from shepherd.images import ImageBatch
 from shepherd.transcription import Transcriber
 from shepherd.utils import chunk_markdown
@@ -45,7 +46,9 @@ class ShepherdCoordinator(CommandHandlers, GroupSync, HistorySync, InboundMessag
         self.registry = ShepherdRegistry(registry_file)
         self.registry.deduplicate_by_group_jid()
         self.herdr = HerdrClient(herdr_sock_path)
-        self.whatsapp = WhatsAppClient(bridge_base_url)
+        self.chat = make_chat_client(bridge_base_url)
+        # Telegram and Discord deliver messages from the client itself, not through the webhook
+        self.chat.on_message = self.accept_message
         self.last_seen_output = {}  # pane_id -> text
         self.last_seen_status = {}  # pane_id -> status
         self.last_seen_seq = {}     # pane_id -> seq
@@ -107,8 +110,8 @@ class ShepherdCoordinator(CommandHandlers, GroupSync, HistorySync, InboundMessag
         """Sends a reply, splitting it into chunks when it exceeds the WhatsApp limit."""
         chunks = chunk_markdown(text, max_chunk=MAX_MESSAGE_CHUNK)
         if len(chunks) == 1:
-            return await self.whatsapp.send_message(chat_id, chunks[0])
-        return await self.whatsapp.send_message_chunks(chat_id, chunks, delay=0.4)
+            return await self.chat.send_message(chat_id, chunks[0])
+        return await self.chat.send_message_chunks(chat_id, chunks, delay=0.4)
 
     @staticmethod
     def is_authorized_sender(data: dict) -> bool:
@@ -138,15 +141,15 @@ class ShepherdCoordinator(CommandHandlers, GroupSync, HistorySync, InboundMessag
     async def check_bridge_health(self) -> bool:
         """Verifies WhatsApp Bridge connectivity and ensures webhook is actively registered."""
         self.last_bridge_check = time.time()
-        is_alive = await self.whatsapp.health_check()
+        is_alive = await self.chat.health_check()
         if is_alive:
             if not self.bridge_connected:
-                logger.info("WhatsApp Bridge reconnected! Re-registering webhook...")
+                logger.info(f"{PLATFORM_NAME} connection is back; registering for messages again.")
                 self.bridge_connected = True
             # Always ensure webhook registration is active in case bridge process restarted in background
-            await self.whatsapp.register_webhook(authenticated_webhook_url())
+            await self.chat.register_webhook(authenticated_webhook_url())
         else:
             if self.bridge_connected:
-                logger.warning("WhatsApp Bridge is unreachable.")
+                logger.warning(f"{PLATFORM_NAME} is unreachable.")
             self.bridge_connected = False
         return self.bridge_connected

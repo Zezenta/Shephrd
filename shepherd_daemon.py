@@ -14,8 +14,8 @@ from logging.handlers import RotatingFileHandler
 from aiohttp import web
 
 from shepherd.config import (
-    ALLOWED_SENDER_IDS,
-    COMMUNITY_JID,
+    PLATFORM_NAME,
+    config_problems,
     ENV_FILE,
     WEBHOOK_PORT,
     WEBHOOK_SOCKET,
@@ -68,7 +68,7 @@ async def webhook_handler(request: web.Request) -> web.Response:
     try:
         data = await request.json()
         # Answer right away: the bridge waits only 4s before giving the message to Hermes too
-        handled = coordinator.accept_whatsapp_message(data)
+        handled = coordinator.accept_message(data)
         return web.json_response({"handled": handled})
     except Exception as e:
         logger.error(f"Webhook error: {e}")
@@ -118,17 +118,12 @@ async def main():
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
-    if not ALLOWED_SENDER_IDS:
-        logger.error(
-            f"No authorized senders configured: every WhatsApp message will be ignored. "
-            f"Set SHEPHERD_USER_PHONE / SHEPHERD_USER_LID in {ENV_FILE}."
-        )
-    if not COMMUNITY_JID:
-        logger.error(f"SHEPHERD_COMMUNITY_JID is not set ({ENV_FILE}); new groups cannot be created.")
+    for problem in config_problems():
+        logger.error(f"{problem} ({ENV_FILE})")
 
     try:
-        registered = await coordinator.whatsapp.register_webhook(authenticated_webhook_url())
-        logger.info(f"Registered webhook with WhatsApp Bridge: {registered}")
+        registered = await coordinator.chat.register_webhook(authenticated_webhook_url())
+        logger.info(f"Listening for {PLATFORM_NAME} messages: {registered}")
     except Exception as e:
         logger.warning(f"Initial webhook registration failed: {e}")
 
@@ -156,7 +151,7 @@ async def main():
         logger.info("Cleaning up runner and client connections...")
         await runner.cleanup()
         await coordinator.drain(timeout=45)  # a voice note may be being transcribed
-        await coordinator.whatsapp.close()
+        await coordinator.chat.close()
 
 
 if __name__ == "__main__":

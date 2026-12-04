@@ -1,12 +1,12 @@
 # 🐑 Shepherd
 
-**Run your AI coding agents from WhatsApp.**
+**Run your AI coding agents from WhatsApp, Telegram or Discord.**
 
 [![CI](https://github.com/Zezenta/herdr-whatsapp/actions/workflows/ci.yml/badge.svg)](https://github.com/Zezenta/herdr-whatsapp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 
-Shepherd gives every agent running in [Herdr](https://herdr.dev) its own WhatsApp group: Claude Code, Codex, OpenCode, Gemini and the rest. You see what they answer, send them prompts, voice notes and screenshots, and approve their permissions from your phone. You keep working while away from the computer, and the conversation stays in sync with the terminal, both ways.
+Shepherd gives every agent running in [Herdr](https://herdr.dev) its own chat (a WhatsApp group, a Telegram topic or a Discord channel): Claude Code, Codex, OpenCode, Gemini and the rest. You see what they answer, send them prompts, voice notes and screenshots, and approve their permissions from your phone. You keep working while away from the computer, and the conversation stays in sync with the terminal, both ways.
 
 ```text
 📁 api · backend (Claude)
@@ -29,15 +29,16 @@ Claude     *Done.* Login allows 5 attempts per minute per IP; 42 tests pass.
 
 ## Features
 
-- **One group per agent**, inside a WhatsApp community of its own. It is created when the agent starts and reconnected when you reopen the project; split panes and tabs get separate groups.
+- **WhatsApp, Telegram or Discord**: a community with one group per agent, a group with one topic per agent, or a server with one channel per agent.
+- **One chat per agent**, created when the agent starts. It is reconnected when you reopen the project; split panes and tabs get separate chats.
 - **Both ways**: replies reach your phone, and what you type on the computer appears in the chat as `[PROMPT]`.
 - **Permissions, questions and plans** arrive with numbered options and the full command, diff or plan. Answer with `2`, `1 3`, `3 <instructions>`, plain text or a voice note.
 - **Voice notes** are transcribed and sent as prompts, by OpenAI, Groq, Mistral, Deepgram, ElevenLabs, AssemblyAI, Gemini, or a local Whisper model with no key at all.
 - **Images**: send screenshots and the agent receives them as attachments.
-- **Readable on a phone**: Markdown becomes WhatsApp formatting, tables become aligned blocks, and long replies are split without breaking code.
+- **Readable on a phone**: Markdown becomes each platform's formatting, tables become aligned blocks, and long replies are split without breaking code.
 - **Commands** for when you need the terminal: `/stop`, `/status`, `/git`, `/diff`, `/read`, `/sh`, `/keys`, `/history`…
 - **Reliable delivery**: nothing is lost or repeated across restarts, network cuts or a slow WhatsApp; sends are spaced out to avoid bans.
-- **Private by design**: only your number can give orders, the services talk over private Unix sockets, and nothing is sent anywhere but WhatsApp and the speech provider you choose. See [SECURITY.md](SECURITY.md).
+- **Private by design**: only your account can give orders, the services talk over private Unix sockets, and nothing is sent anywhere but your chat platform and the speech provider you choose. See [SECURITY.md](SECURITY.md).
 
 ## Supported agents
 
@@ -52,22 +53,34 @@ Claude     *Done.* Login allows 5 attempts per minute per IP; 42 tests pass.
 
 Every agent Herdr detects works. Reading from the screen is best effort, and so are dialogs of agents other than Claude Code: when Shepherd does not recognize one, it sends the screen and types your reply, and `/keys` presses keys.
 
+## Platforms
+
+| | WhatsApp | Telegram | Discord |
+|---|---|---|---|
+| One agent is | a group in a community | a topic in a group | a channel in a private category |
+| The bot is | a second WhatsApp number | a bot from @BotFather | a bot application |
+| Needs | Node.js 20+ (the bridge) | nothing else | nothing else |
+| Official API | no: the bot number can be banned | yes | yes |
+| End-to-end encrypted | yes | no | no |
+| Status | stable | beta | beta |
+
+Telegram and Discord are new: they pass the test suite against fake servers of both APIs but have seen little real use yet. [Open an issue](https://github.com/Zezenta/herdr-whatsapp/issues) if something does not work.
+
 ## Install
 
-You need Linux with systemd, Python 3.10+, Node.js 20+, git, [Herdr](https://herdr.dev) and **a second WhatsApp number for the bot** (a cheap prepaid SIM or a WhatsApp Business number on another phone). Your own number stays yours: the bot adds you to its groups.
+You need Linux with systemd, Python 3.10+, git and [Herdr](https://herdr.dev). For WhatsApp, also Node.js 20+ and **a second WhatsApp number for the bot** (a cheap prepaid SIM or a WhatsApp Business number on another phone): your own number stays yours, and the bot adds you to its groups.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Zezenta/herdr-whatsapp/master/install.sh | bash
 ```
 
-The installer downloads Shepherd to `~/.local/share/shepherd/app` and starts the guided setup, which:
+The installer downloads Shepherd to `~/.local/share/shepherd/app` and starts the guided setup. It asks which platform to use, installs the dependencies and Herdr's agent integrations, asks for an optional speech provider key, and then:
 
-1. asks for a community name, your number and, optionally, a speech provider key;
-2. installs the dependencies and Herdr's agent integrations;
-3. shows a QR code: scan it with **the bot's** WhatsApp (*Linked devices → Link a device*);
-4. creates the community and starts two user services, `shepherd-bridge` and `shepherd`.
+- **WhatsApp**: asks for a community name and your number, shows a QR code to scan with **the bot's** WhatsApp (*Linked devices → Link a device*), creates the community and starts `shepherd-bridge` and `shepherd`.
+- **Telegram**: asks for the token of a bot made with [@BotFather](https://t.me/BotFather). You create a group, turn on *Topics*, make the bot an admin allowed to manage topics and send `/shepherd` there; that message tells Shepherd the group and who you are.
+- **Discord**: asks for a bot token (create an application in the [Developer Portal](https://discord.com/developers/applications) and turn on *Message Content Intent*), gives you the link to add the bot to your server, and creates a private category only you and the bot can see.
 
-Then open an agent in Herdr inside a project folder. Its group appears in the community within seconds. Your home folder is ignored on purpose (`SHEPHERD_IGNORED_CWDS`).
+Then open an agent in Herdr inside a project folder. Its chat appears within seconds. Your home folder is ignored on purpose (`SHEPHERD_IGNORED_CWDS`).
 
 Run the same command again to update. Setup keeps every step already done.
 
@@ -79,6 +92,7 @@ git clone https://github.com/Zezenta/herdr-whatsapp.git
 cd herdr-whatsapp
 ./onboard.py --check   # reports what is missing, changes nothing
 ./onboard.py           # interactive: run it in a real terminal
+./onboard.py --platform telegram   # or whatsapp, discord
 ```
 
 </details>
@@ -88,13 +102,13 @@ cd herdr-whatsapp
 
 Install Shepherd on the server where Herdr runs, over a normal SSH session. Setup enables *linger* so the services keep running after you log out; if it cannot, it prints the `sudo loginctl enable-linger` command to run.
 
-Several machines can share one bot number: link each with its own QR and give each its own community. Never copy the WhatsApp session between machines.
+Several machines can share one WhatsApp bot number: link each with its own QR and give each its own community. Never copy the WhatsApp session between machines. On Telegram, each machine needs its own bot.
 
 </details>
 
 ## Using it
 
-Anything you write in an agent's group is sent to the agent as a prompt. Commands start with `/` (or `-` or `!`). A one-word message such as `status` or `stop` is also a command; anything longer is a prompt.
+Anything you write in an agent's chat is sent to the agent as a prompt. Commands start with `/` (or `-` or `!`). A one-word message such as `status` or `stop` is also a command; anything longer is a prompt.
 
 | Command | What it does |
 |---|---|
@@ -115,7 +129,7 @@ Anything you write in an agent's group is sent to the agent as a prompt. Command
 
 Slash commands Shepherd does not know (`/model`, `/compact`) go to the agent unchanged.
 
-**Dialogs.** When an agent asks for permission, asks a question or proposes a plan, the group receives the options numbered. Reply with:
+**Dialogs.** When an agent asks for permission, asks a question or proposes a plan, its chat receives the options numbered. Reply with:
 
 - `2`: choose option 2;
 - `1 3`: several options in a multiple choice;
@@ -135,10 +149,24 @@ Settings live in `~/.config/herdr/shepherd.env` (mode 0600). Setup writes the re
 
 ```bash
 # Written by setup
+SHEPHERD_PLATFORM=whatsapp             # whatsapp, telegram or discord
+
+# WhatsApp
 SHEPHERD_COMMUNITY_JID=...@g.us        # the community
 SHEPHERD_USER_PHONE=...@s.whatsapp.net # your number, added to every group
 SHEPHERD_USER_LID=...@lid              # your WhatsApp LID
-SHEPHERD_ALLOWED_SENDERS=              # more numbers allowed to give orders, comma separated
+SHEPHERD_ALLOWED_SENDERS=              # more senders allowed to give orders, comma separated (tg:<id>, dc:<id> too)
+
+# Telegram
+SHEPHERD_TELEGRAM_BOT_TOKEN=           # or TELEGRAM_BOT_TOKEN
+SHEPHERD_TELEGRAM_CHAT_ID=-100...      # the group with topics
+SHEPHERD_TELEGRAM_USER_ID=             # your user id
+
+# Discord
+SHEPHERD_DISCORD_BOT_TOKEN=            # or DISCORD_BOT_TOKEN
+SHEPHERD_DISCORD_GUILD_ID=             # the server
+SHEPHERD_DISCORD_CATEGORY_ID=          # the private category for the agents' channels
+SHEPHERD_DISCORD_USER_ID=              # your user id
 
 # Agents
 SHEPHERD_IGNORED_CWDS=~                # folders whose agents never get a group
@@ -168,11 +196,14 @@ The local model needs `pip install faster-whisper` in Shepherd's environment (`~
 ```text
  Herdr panes ──(socket, CLI)──▶ Shepherd ──(Unix socket)──▶ WhatsApp bridge ──▶ WhatsApp
  agent transcripts ──(read)───▶  (Python)  ◀──(webhook)───── (Node, Baileys)  ◀──
+                                    │ ▲
+                                    │ └──── long polling ─────── Telegram Bot API
+                                    └────── REST + Gateway ───── Discord
 ```
 
 - Shepherd polls Herdr for agents and their state (working, blocked, idle) and gives each one a group.
 - Replies come from each agent's own transcript (JSONL files, OpenCode's SQLite database), so they arrive complete and in order. Agents without one are read from the screen when their turn ends.
-- Messages from WhatsApp reach Shepherd through the bridge's webhook and are typed into the agent with `herdr agent prompt`.
+- Messages reach Shepherd through the bridge's webhook (WhatsApp), long polling (Telegram) or the Gateway WebSocket (Discord), and are typed into the agent with `herdr agent prompt`. Nothing has to be reachable from the internet.
 - State lives in `shepherd_registry.json` (written atomically), so restarts never resend or lose messages.
 
 The bridge in `bridge/` comes from [Hermes Agent](https://github.com/NousResearch/hermes-agent) (MIT), with endpoints Shepherd needs. See [bridge/README.md](bridge/README.md).
@@ -185,15 +216,16 @@ shepherd/
 ├── coordinator.py      # ShepherdCoordinator: brings the parts below together
 ├── sync_groups.py      # Herdr agents → WhatsApp groups
 ├── sync_history.py     # transcripts → groups, without repeats
-├── inbound.py          # messages, voice notes and images from WhatsApp
+├── inbound.py          # messages, voice notes and images from the chat
 ├── dialog_flow.py      # permission, question and plan dialogs in the chat
 ├── turns.py            # agent state: typing, finished turns, desktop prompts
 ├── commands.py         # /commands
 ├── dialogs.py          # reading dialogs from the screen and parsing answers
 ├── transcription.py    # speech providers and the local fallback
 ├── wa_format.py        # Markdown → WhatsApp
+├── chat_format.py      # WhatsApp → Telegram HTML and Discord Markdown
 ├── parsers/            # agent transcripts and terminal screens
-└── clients/            # Herdr and WhatsApp bridge clients
+└── clients/            # Herdr, WhatsApp bridge, Telegram and Discord clients
 bridge/                 # WhatsApp bridge (Node)
 onboard.py              # guided setup
 install.sh              # one-line installer
@@ -214,7 +246,11 @@ journalctl --user -u shepherd -f                   # live log
 
 **No group appears.** The agent's folder may be ignored (your home folder is by default), or Herdr has not reported the agent's session yet. Shepherd waits up to 20 s for it. Check `./onboard.py --check` for outdated Herdr integrations.
 
-**Your messages are ignored.** The sender must match `SHEPHERD_USER_PHONE` or `SHEPHERD_USER_LID`. Run `./onboard.py` again to resolve the LID.
+**Your messages are ignored.** The sender must match `SHEPHERD_USER_PHONE` or `SHEPHERD_USER_LID` (WhatsApp), `SHEPHERD_TELEGRAM_USER_ID` or `SHEPHERD_DISCORD_USER_ID`. On WhatsApp, run `./onboard.py` again to resolve the LID.
+
+**Telegram: nothing arrives.** Only one program may read a bot's messages: another Shepherd or script using the same bot makes Telegram answer 409, which the log reports. Messages in the group's *General* topic are ignored on purpose.
+
+**Discord: the log says code 4014.** Turn on *Message Content Intent* for the bot in the Developer Portal.
 
 **WhatsApp disconnected.** `journalctl --user -u shepherd-bridge` shows why. If the device was removed from the phone, run `./onboard.py` again to show a new QR.
 
@@ -229,7 +265,7 @@ The tests need neither Herdr nor WhatsApp. CI runs them on Python 3.10 to 3.14, 
 
 ## Disclaimer
 
-Shepherd is not affiliated with WhatsApp, Meta or Herdr. It uses an unofficial WhatsApp Web client, and automating WhatsApp is against its terms of service: the bot number can be banned. Use a number you can afford to lose. You are responsible for what your agents do when you approve them from your phone.
+Shepherd is not affiliated with WhatsApp, Meta, Telegram, Discord or Herdr. On WhatsApp it uses an unofficial WhatsApp Web client, and automating WhatsApp is against its terms of service: the bot number can be banned. Use a number you can afford to lose, or Telegram or Discord, whose bot APIs are official. You are responsible for what your agents do when you approve them from your phone.
 
 ## License
 

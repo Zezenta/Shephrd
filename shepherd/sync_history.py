@@ -195,7 +195,7 @@ class HistorySync:
                 key = {"id": msg.get("id"), "hash": msg.get("hash")}
                 partial = entry.get("partial_send") or {}
                 done = partial.get("done", 0) if partial.get("msg") == key else 0
-                result = await self.whatsapp.send_message_chunks(group_jid, chunks[done:], delay=0.4)
+                result = await self.chat.send_message_chunks(group_jid, chunks[done:], delay=0.4)
                 if not result:
                     entry["partial_send"] = {"msg": key, "done": done + getattr(result, "done", 0)}
                     failures += 1

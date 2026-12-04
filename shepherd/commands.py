@@ -48,14 +48,14 @@ class CommandHandlers:
         entry["awaiting_turn_completion"] = False
         entry["last_typing_sent"] = 0
         self.registry.save()
-        self._spawn(self.whatsapp.send_typing(chat_id, "paused"))
+        self._spawn(self.chat.send_typing(chat_id, "paused"))
         if sent:
             reply = f"🛑 *[Shepherd]* Interrupt signal (`Ctrl+C`) sent to agent pane `{target_pane}`."
         elif target_pane:
             reply = f"❌ *[Shepherd]* Could not send `Ctrl+C` to agent pane `{target_pane}`."
         else:
             reply = "⚠️ *[Shepherd]* This agent is offline; there is nothing to interrupt."
-        await self.whatsapp.send_message(chat_id, reply)
+        await self.chat.send_message(chat_id, reply)
 
     @command("clear", "reset")
     async def _cmd_clear(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
@@ -65,8 +65,8 @@ class CommandHandlers:
         entry["awaiting_turn_completion"] = False
         entry["last_typing_sent"] = 0
         self.registry.save()
-        self._spawn(self.whatsapp.send_typing(chat_id, "paused"))
-        await self.whatsapp.send_message(
+        self._spawn(self.chat.send_typing(chat_id, "paused"))
+        await self.chat.send_message(
             chat_id,
             f"🧹 *[Shepherd]* State reset for pane `{target_pane}`. In-flight flags and typing status cleared."
         )
@@ -94,7 +94,7 @@ class CommandHandlers:
             self.herdr, agent_kind, session_id, target_pane, extract_latest_response, limit=limit
         )
         if not history:
-            await self.whatsapp.send_message(chat_id, "📜 *[Shepherd]* No recent history found for this session.")
+            await self.chat.send_message(chat_id, "📜 *[Shepherd]* No recent history found for this session.")
         else:
             lines = [f"📜 *[Recent History ({len(history)} messages)]*"]
             for msg in history:
@@ -111,10 +111,10 @@ class CommandHandlers:
     async def _cmd_keys(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         target_pane = entry.get("active_pane_id")
         if not args:
-            await self.whatsapp.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/keys <key>` (e.g. `/keys C-c` or `/ctrl c`)")
+            await self.chat.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/keys <key>` (e.g. `/keys C-c` or `/ctrl c`)")
             return
         if not target_pane:
-            await self.whatsapp.send_message(chat_id, "⚠️ *[Shepherd]* This agent is offline; keys were not sent.")
+            await self.chat.send_message(chat_id, "⚠️ *[Shepherd]* This agent is offline; keys were not sent.")
             return
         keys = [f"C-{args[0]}"] if cmd == "ctrl" and len(args) == 1 and len(args[0]) == 1 else args
         shown = " ".join(keys)
@@ -122,7 +122,7 @@ class CommandHandlers:
             reply = f"⌨️ *[Shepherd]* Sent key(s) `{shown}` to agent pane `{target_pane}`."
         else:
             reply = f"❌ *[Shepherd]* Could not send key(s) `{shown}` to agent pane `{target_pane}`."
-        await self.whatsapp.send_message(chat_id, reply)
+        await self.chat.send_message(chat_id, reply)
 
     @command("status")
     async def _cmd_status(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
@@ -149,13 +149,13 @@ class CommandHandlers:
             f"• *Session:* `{sess_id}`\n"
             f"• *Path:* `{cwd}`"
         )
-        await self.whatsapp.send_message(chat_id, msg)
+        await self.chat.send_message(chat_id, msg)
 
     @command("mute")
     async def _cmd_mute(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         entry["muted"] = True
         self.registry.save()
-        await self.whatsapp.send_message(
+        await self.chat.send_message(
             chat_id,
             "🔕 *[Shepherd]* Agent muted. Turn broadcasts paused. You will still receive [Approval Needed] prompts."
         )
@@ -164,7 +164,7 @@ class CommandHandlers:
     async def _cmd_unmute(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         entry["muted"] = False
         self.registry.save()
-        await self.whatsapp.send_message(
+        await self.chat.send_message(
             chat_id,
             "🔔 *[Shepherd]* Agent unmuted. Normal message broadcasts resumed."
         )
@@ -177,17 +177,17 @@ class CommandHandlers:
             entry["notification_mode"] = new_mode
             self.registry.save()
             if new_mode == "compact":
-                await self.whatsapp.send_message(
+                await self.chat.send_message(
                     chat_id,
                     "🎛️ *[Shepherd Mode]* Notification mode set to *compact* (desktop prompt echoes disabled; only final turn completions will be sent)."
                 )
             else:
-                await self.whatsapp.send_message(
+                await self.chat.send_message(
                     chat_id,
                     "🎛️ *[Shepherd Mode]* Notification mode set to *full* (all desktop prompts and turn completions will be sent)."
                 )
         else:
-            await self.whatsapp.send_message(
+            await self.chat.send_message(
                 chat_id,
                 f"🎛️ *[Shepherd Mode]* Current mode: *{current_mode}*. Usage: `/mode compact` or `/mode full`."
             )
@@ -196,9 +196,9 @@ class CommandHandlers:
     async def _cmd_list(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         agents = await self.herdr.list_agents()
         if agents is None:
-            await self.whatsapp.send_message(chat_id, "⚠️ *[Shepherd]* Herdr is not responding.")
+            await self.chat.send_message(chat_id, "⚠️ *[Shepherd]* Herdr is not responding.")
         elif not agents:
-            await self.whatsapp.send_message(chat_id, "📋 *[Shepherd]* No active Herdr agents detected.")
+            await self.chat.send_message(chat_id, "📋 *[Shepherd]* No active Herdr agents detected.")
         else:
             lines = ["📋 *[Active Herdr Agents]*"]
             for a in agents:
@@ -213,7 +213,7 @@ class CommandHandlers:
     async def _cmd_git(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         cwd = entry.get("cwd") or os.getcwd()
         if not os.path.exists(cwd):
-            await self.whatsapp.send_message(chat_id, f"⚠️ *[Shepherd]* Working directory `{cwd}` does not exist.")
+            await self.chat.send_message(chat_id, f"⚠️ *[Shepherd]* Working directory `{cwd}` does not exist.")
             return
 
         subcmd = ["status", "-s"]
@@ -232,43 +232,43 @@ class CommandHandlers:
             err = stderr.decode("utf-8", errors="replace").strip()
 
             if proc.returncode != 0:
-                await self.whatsapp.send_message(chat_id, f"⚠️ *[Git Error]*\n`{err or 'Failed to run git'}`")
+                await self.chat.send_message(chat_id, f"⚠️ *[Git Error]*\n`{err or 'Failed to run git'}`")
             elif not out:
-                await self.whatsapp.send_message(chat_id, "🌿 *[Git]* Working tree is clean (no uncommitted changes).")
+                await self.chat.send_message(chat_id, "🌿 *[Git]* Working tree is clean (no uncommitted changes).")
             else:
                 title = "📊 *[Git Diff Summary]*" if "diff" in subcmd else "🌿 *[Git Status]*"
-                await self.whatsapp.send_message(chat_id, f"{title}\n```\n{out[:2500]}\n```")
+                await self.chat.send_message(chat_id, f"{title}\n```\n{out[:2500]}\n```")
         except Exception as e:
-            await self.whatsapp.send_message(chat_id, f"⚠️ *[Git Error]*: {e}")
+            await self.chat.send_message(chat_id, f"⚠️ *[Git Error]*: {e}")
 
     @command("read", "cat")
     async def _cmd_read(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         if not args:
-            await self.whatsapp.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/read <filename>` (e.g. `/read README.md`)")
+            await self.chat.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/read <filename>` (e.g. `/read README.md`)")
             return
 
         cwd = entry.get("cwd")
         if not cwd or not os.path.isdir(cwd):
-            await self.whatsapp.send_message(chat_id, f"⚠️ *[Shepherd]* Working directory `{cwd}` does not exist.")
+            await self.chat.send_message(chat_id, f"⚠️ *[Shepherd]* Working directory `{cwd}` does not exist.")
             return
         rel_path = " ".join(args).strip()
         root = os.path.realpath(cwd)
         target_path = os.path.realpath(os.path.join(root, os.path.expanduser(rel_path)))
         # Only files inside the agent's workspace (symlinks resolved) can be read
         if os.path.commonpath([root, target_path]) != root:
-            await self.whatsapp.send_message(
+            await self.chat.send_message(
                 chat_id, f"⛔ *[Shepherd]* `{rel_path}` is outside the workspace `{cwd}`."
             )
             return
 
         if not os.path.exists(target_path):
-            await self.whatsapp.send_message(chat_id, f"❌ *[Shepherd]* File not found: `{rel_path}`")
+            await self.chat.send_message(chat_id, f"❌ *[Shepherd]* File not found: `{rel_path}`")
             return
 
         if os.path.isdir(target_path):
             entries = os.listdir(target_path)[:30]
             dir_list = "\n".join(f"• {e}/" if os.path.isdir(os.path.join(target_path, e)) else f"• {e}" for e in entries)
-            await self.whatsapp.send_message(chat_id, f"📁 *[Directory Contents ({rel_path})]*\n{dir_list}")
+            await self.chat.send_message(chat_id, f"📁 *[Directory Contents ({rel_path})]*\n{dir_list}")
             return
 
         try:
@@ -281,15 +281,15 @@ class CommandHandlers:
                     content = content[:3000] + "\n... (truncated)"
             ext = os.path.splitext(target_path)[1].lstrip(".") or ""
             msg = f"📄 *[{os.path.basename(target_path)}]*\n```{ext}\n{content}\n```"
-            await self.whatsapp.send_message(chat_id, msg)
+            await self.chat.send_message(chat_id, msg)
         except Exception as e:
-            await self.whatsapp.send_message(chat_id, f"⚠️ *[File Read Error]*: {e}")
+            await self.chat.send_message(chat_id, f"⚠️ *[File Read Error]*: {e}")
 
     @command("cwd")
     async def _cmd_cwd(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         cwd = entry.get("cwd") or "N/A"
         ws = entry.get("workspace") or "N/A"
-        await self.whatsapp.send_message(chat_id, f"📁 *[Workspace Directory]*\n• *Name:* {ws}\n• *Path:* `{cwd}`")
+        await self.chat.send_message(chat_id, f"📁 *[Workspace Directory]*\n• *Name:* {ws}\n• *Path:* `{cwd}`")
 
     @command("prune")
     async def _cmd_prune(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
@@ -300,7 +300,7 @@ class CommandHandlers:
             except ValueError:
                 pass
         pruned = self.registry.prune_stale_agents(max_offline_hours=hours)
-        await self.whatsapp.send_message(
+        await self.chat.send_message(
             chat_id,
             f"🧹 *[Shepherd Prune]* Removed {pruned} stale offline agent session(s) (inactive > {hours:.1f}h)."
         )
@@ -317,7 +317,7 @@ class CommandHandlers:
             f"• *Commands Executed:* {m['commands_executed']}\n"
             f"• *Messages Forwarded:* {m['messages_forwarded']}"
         )
-        await self.whatsapp.send_message(chat_id, msg)
+        await self.chat.send_message(chat_id, msg)
 
     @command("logs", "log")
     async def _cmd_logs(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
@@ -349,30 +349,30 @@ class CommandHandlers:
                 pass
 
         if not log_lines:
-            await self.whatsapp.send_message(chat_id, "📜 *[Shepherd Logs]* No log entries available.")
+            await self.chat.send_message(chat_id, "📜 *[Shepherd Logs]* No log entries available.")
         else:
             joined = "\n".join(log_lines)
             if len(joined) > 3500:
                 joined = joined[-3500:]
-            await self.whatsapp.send_message(
+            await self.chat.send_message(
                 chat_id,
                 f"📜 *[Shepherd Daemon Logs (last {len(log_lines)} lines)]*\n```\n{joined}\n```"
             )
 
     @command("ping")
     async def _cmd_ping(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
-        await self.whatsapp.send_message(chat_id, "🏓 *[Shepherd]* Pong! Daemon & bridge connection alive.")
+        await self.chat.send_message(chat_id, "🏓 *[Shepherd]* Pong! Daemon & bridge connection alive.")
 
     @command("sh", "run", "exec")
     async def _cmd_sh(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         if not args:
-            await self.whatsapp.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/sh <command>` (e.g. `/sh pytest` or `/sh git log -n 3`)")
+            await self.chat.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/sh <command>` (e.g. `/sh pytest` or `/sh git log -n 3`)")
             return
 
         cmd_str = " ".join(args).strip()
         cwd = entry.get("cwd") or os.getcwd()
         if not os.path.exists(cwd):
-            await self.whatsapp.send_message(chat_id, f"⚠️ *[Shepherd]* Working directory `{cwd}` does not exist.")
+            await self.chat.send_message(chat_id, f"⚠️ *[Shepherd]* Working directory `{cwd}` does not exist.")
             return
 
         logger.info(f"Executing remote shell command in {cwd}: {cmd_str}")
@@ -393,7 +393,7 @@ class CommandHandlers:
                 except ProcessLookupError:
                     pass
                 await proc.wait()
-                await self.whatsapp.send_message(chat_id, f"⏱️ *[Command Timed Out]* `/sh {cmd_str}` exceeded 20s timeout.")
+                await self.chat.send_message(chat_id, f"⏱️ *[Command Timed Out]* `/sh {cmd_str}` exceeded 20s timeout.")
                 return
 
             out = stdout.decode("utf-8", errors="replace").strip()
@@ -414,9 +414,9 @@ class CommandHandlers:
 
             icon = "✅" if code == 0 else "❌"
             reply = f"{icon} *[Shell: `{cmd_str}` (exit {code})]*\n```bash\n{full_output}\n```"
-            await self.whatsapp.send_message(chat_id, reply)
+            await self.chat.send_message(chat_id, reply)
         except Exception as e:
-            await self.whatsapp.send_message(chat_id, f"⚠️ *[Shell Error]*: {e}")
+            await self.chat.send_message(chat_id, f"⚠️ *[Shell Error]*: {e}")
 
     @command("help")
     async def _cmd_help(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
@@ -451,4 +451,4 @@ class CommandHandlers:
             "and voice notes work too. `/keys esc` cancels the dialog.\n\n"
             "Any other message is sent to the agent as a prompt."
         )
-        await self.whatsapp.send_message(chat_id, msg)
+        await self.chat.send_message(chat_id, msg)

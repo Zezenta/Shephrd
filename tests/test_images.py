@@ -50,7 +50,7 @@ class _ImageCase(_Case):
                 "mime": "image/jpeg", "mediaUrls": [path], **extra}
 
     def send(self, data):
-        self.assertTrue(self.coord.accept_whatsapp_message(data))
+        self.assertTrue(self.coord.accept_message(data))
 
     async def settle(self):
         """Waits for pending work without forcing batches out (unlike drain)."""
@@ -77,7 +77,7 @@ class TestBatching(_ImageCase):
 
     async def test_text_without_images_is_immediate(self):
         self.wait(30)
-        await self.coord.handle_whatsapp_message(self.wa("hola"))
+        await self.coord.handle_message(self.wa("hola"))
         self.assertEqual(self.delivered, [([], "hola")])
 
     async def test_separate_batches_after_the_interval(self):

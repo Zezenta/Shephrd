@@ -16,9 +16,10 @@ fail() { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -ne 0 ] || fail "Run it as your own user, not root: Shepherd is a per-user service."
 [ "$(uname -s)" = "Linux" ] || fail "Shepherd needs Linux with systemd."
-for tool in git python3 node npm; do
+for tool in git python3; do
     command -v "$tool" >/dev/null || fail "$tool is missing. Install it and run this again."
 done
+# Node.js is only needed for WhatsApp; setup checks it when you choose WhatsApp
 command -v herdr >/dev/null || fail "Herdr is missing. Install it first: https://herdr.dev"
 
 if [ -d "$DIR/.git" ]; then
@@ -35,8 +36,6 @@ else
 fi
 
 cd "$DIR"
-python3 onboard.py --check || fail "Fix the items marked ❌ above and run this again."
-
 # When piped from curl, stdin is the script itself: the setup reads the terminal instead
 if [ -t 0 ]; then
     exec python3 onboard.py

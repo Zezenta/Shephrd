@@ -330,7 +330,7 @@ class GroupSync:
                     self.registry.save()
 
                     if old_status == "offline":
-                        await self.whatsapp.send_message(
+                        await self.chat.send_message(
                             existing["group_jid"],
                             f"🟢 *[Shepherd]* Agent reconnected in workspace *{ws_label}* (pane `{pane_id}`). Direct link active."
                         )
@@ -365,7 +365,7 @@ class GroupSync:
                     if a.get("group_jid")
                 }
                 existing_wa_jid = None
-                groups_res = await self.whatsapp.get_groups()
+                groups_res = await self.chat.get_groups()
                 if groups_res.get("success"):
                     for g_jid, g_info in groups_res.get("groups", {}).items():
                         # Another Shepherd may use this WhatsApp account with its own community
@@ -382,7 +382,7 @@ class GroupSync:
                     group_jid = existing_wa_jid
                 else:
                     logger.info(f"Provisioning new WhatsApp group '{group_title}' for fingerprint: {fp}")
-                    res = await self.whatsapp.create_community_group(
+                    res = await self.chat.create_community_group(
                         subject=group_title,
                         participants=[USER_PHONE],
                         community_jid=COMMUNITY_JID,
@@ -411,7 +411,7 @@ class GroupSync:
                     self.registry.register_agent(fp, entry)
                     self._group_create_backoff.pop(fp, None)
 
-                    await self.whatsapp.send_message(
+                    await self.chat.send_message(
                         group_jid,
                         f"🐑 *[Shepherd]* Direct line established with *{group_title}*.\n"
                         f"• Workspace: `{cwd}`\n"
@@ -444,6 +444,6 @@ class GroupSync:
                         other_entry["awaiting_turn_completion"] = False
                         other_entry["wa_in_flight"] = False
                         if other_entry.get("group_jid"):
-                            self._spawn(self.whatsapp.send_typing(other_entry["group_jid"], "paused"))
+                            self._spawn(self.chat.send_typing(other_entry["group_jid"], "paused"))
                 self.registry.save()
         self.registry.deduplicate_by_group_jid()
