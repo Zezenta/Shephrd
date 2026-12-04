@@ -1,0 +1,46 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problem? Do not open an issue: use **Security → Report a vulnerability**.
+        Remove phone numbers, chat ids and tokens from anything you paste.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options: [WhatsApp, Telegram, Discord]
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent and version
+      placeholder: Claude Code 2.1.3, OpenCode 2.4.4...
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: Output of ./onboard.py --check
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log
+      description: The relevant lines of `journalctl --user -u shepherd` (or `/logs 50` in the chat).
+      render: text
+  - type: input
+    id: versions
+    attributes:
+      label: Shepherd, Herdr and OS versions
+      placeholder: Shepherd 0.1.0 (git describe), Herdr 0.9.5, Ubuntu 24.04

@@ -1,0 +1,20 @@
+name: Feature request
+description: An idea for Shepherd
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do
+      description: The situation and what is missing, rather than the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could work
+  - type: dropdown
+    id: help
+    attributes:
+      label: Would you like to implement it?
+      options: ["No", "Yes, with some guidance", "Yes"]

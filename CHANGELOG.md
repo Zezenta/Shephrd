@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-04
+
+First public release.
+
+### Platforms
+- WhatsApp: a community with one group per agent, through a bundled bridge (Baileys) over private Unix sockets.
+- Telegram (beta): a group with one topic per agent, by long polling.
+- Discord (beta): a private category with one channel per agent, over the Gateway.
+
+### Agents
+- Replies read from the agent's own transcript for Claude Code, Codex, Antigravity CLI, OpenCode, Pi and Hermes; other agents Herdr detects are read from the screen at the end of each turn.
+- Prompts typed on the computer appear in the chat as `[PROMPT]`.
+- Permission, question and plan dialogs arrive with numbered options and the full command, diff or plan, and are answered from the chat.
+
+### Messages
+- Voice notes transcribed by OpenAI, Groq, Mistral, Deepgram, ElevenLabs, AssemblyAI or Gemini, in order, or by a local Whisper model.
+- Images and albums sent to the agent as one prompt.
+- Markdown converted to each platform's formatting; tables as aligned blocks; long replies split without breaking code.
+- Delivery that survives restarts and outages without losing or repeating messages.
+
+### Setup and operation
+- One-line installer and guided setup (`./onboard.py`), `--check` and `--uninstall`.
+- Commands: `/stop`, `/status`, `/history`, `/git`, `/diff`, `/read`, `/sh`, `/keys`, `/mute`, `/list`… `SHEPHERD_DISABLED_COMMANDS` turns any of them off.
+- Received media deleted after 7 days (`SHEPHERD_MEDIA_RETENTION_DAYS`); state kept in `~/.local/share/shepherd`.
+
+[Unreleased]: https://github.com/Zezenta/herdr-whatsapp/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Zezenta/herdr-whatsapp/releases/tag/v0.1.0

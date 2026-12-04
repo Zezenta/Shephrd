@@ -82,7 +82,7 @@ The installer downloads Shepherd to `~/.local/share/shepherd/app` and starts the
 
 Then open an agent in Herdr inside a project folder. Its chat appears within seconds. Your home folder is ignored on purpose (`SHEPHERD_IGNORED_CWDS`).
 
-Run the same command again to update. Setup keeps every step already done.
+It installs the latest release. Run the same command again to update; setup keeps every step already done. To remove Shepherd, run `./onboard.py --uninstall` in `~/.local/share/shepherd/app`: it stops the services and, if you confirm, deletes the settings and data.
 
 <details>
 <summary>Manual install</summary>
@@ -127,7 +127,7 @@ Anything you write in an agent's chat is sent to the agent as a prompt. Commands
 | `/metrics`, `/logs [N]`, `/ping`, `/help` | Daemon status and help |
 | `//command` | Send `/command` to the agent itself, e.g. `//compact` |
 
-Slash commands Shepherd does not know (`/model`, `/compact`) go to the agent unchanged.
+Slash commands Shepherd does not know (`/model`, `/compact`) go to the agent unchanged. To turn commands off, list them in `SHEPHERD_DISABLED_COMMANDS` (e.g. `sh`): setup asks whether to allow `/sh`.
 
 **Dialogs.** When an agent asks for permission, asks a question or proposes a plan, its chat receives the options numbered. Reply with:
 
@@ -168,10 +168,12 @@ SHEPHERD_DISCORD_GUILD_ID=             # the server
 SHEPHERD_DISCORD_CATEGORY_ID=          # the private category for the agents' channels
 SHEPHERD_DISCORD_USER_ID=              # your user id
 
-# Agents
+# Agents and commands
 SHEPHERD_IGNORED_CWDS=~                # folders whose agents never get a group
+SHEPHERD_DISABLED_COMMANDS=            # e.g. sh: commands (and their aliases) that are refused
 SHEPHERD_SESSION_WAIT=20               # seconds to wait for a new agent's session before creating its group
 SHEPHERD_IMAGE_WAIT=5                  # quiet seconds before sending images
+SHEPHERD_MEDIA_RETENTION_DAYS=7        # received voice notes and images are deleted after this; 0 keeps them
 
 # Voice notes: every provider with a key is tried in this order, then the local model
 SHEPHERD_OPENAI_API_KEY=               # whisper-1        (or OPENAI_API_KEY)
@@ -204,7 +206,7 @@ The local model needs `pip install faster-whisper` in Shepherd's environment (`~
 - Shepherd polls Herdr for agents and their state (working, blocked, idle) and gives each one a group.
 - Replies come from each agent's own transcript (JSONL files, OpenCode's SQLite database), so they arrive complete and in order. Agents without one are read from the screen when their turn ends.
 - Messages reach Shepherd through the bridge's webhook (WhatsApp), long polling (Telegram) or the Gateway WebSocket (Discord), and are typed into the agent with `herdr agent prompt`. Nothing has to be reachable from the internet.
-- State lives in `shepherd_registry.json` (written atomically), so restarts never resend or lose messages.
+- State lives in `~/.local/share/shepherd/registry.json` (written atomically), so restarts never resend or lose messages.
 
 The bridge in `bridge/` comes from [Hermes Agent](https://github.com/NousResearch/hermes-agent) (MIT), with endpoints Shepherd needs. See [bridge/README.md](bridge/README.md).
 
@@ -261,7 +263,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m unittest discover tests
 ```
 
-The tests need neither Herdr nor WhatsApp. CI runs them on Python 3.10 to 3.14, together with lint, the bridge's syntax check and ShellCheck.
+The tests need neither Herdr nor WhatsApp. CI runs them on Python 3.10 to 3.14, together with lint, the bridge's syntax check and ShellCheck. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [changelog](CHANGELOG.md).
 
 ## Disclaimer
 

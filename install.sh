@@ -4,11 +4,11 @@
 #   curl -fsSL https://raw.githubusercontent.com/Zezenta/herdr-whatsapp/master/install.sh | bash
 #
 # Running it again updates Shepherd and repeats the setup, which keeps every step already done.
-# SHEPHERD_DIR changes where it is installed; SHEPHERD_REF installs a branch or tag.
+# It installs the latest release. SHEPHERD_REF installs a branch or tag instead (e.g. master),
+# and SHEPHERD_DIR changes where it is installed.
 set -euo pipefail
 
 REPO="${SHEPHERD_REPO:-https://github.com/Zezenta/herdr-whatsapp.git}"
-REF="${SHEPHERD_REF:-master}"
 DIR="${SHEPHERD_DIR:-$HOME/.local/share/shepherd/app}"
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
@@ -22,24 +22,37 @@ done
 # Node.js is only needed for WhatsApp; setup checks it when you choose WhatsApp
 command -v herdr >/dev/null || fail "Herdr is missing. Install it first: https://herdr.dev"
 
+# The newest release tag (v1.2.3), or master while there is none
+latest_release() {
+    git ls-remote --tags --refs --sort=-version:refname "$REPO" 'v*' 2>/dev/null \
+        | sed -n '1s|.*refs/tags/||p'
+}
+REF="${SHEPHERD_REF:-$(latest_release)}"
+REF="${REF:-master}"
+
 if [ -d "$DIR/.git" ]; then
-    say "Updating Shepherd in $DIR"
-    git -C "$DIR" fetch --quiet origin "$REF"
-    git -C "$DIR" checkout --quiet "$REF"
-    git -C "$DIR" merge --quiet --ff-only "origin/$REF" || fail "$DIR has local changes; update it by hand."
+    say "Updating Shepherd in $DIR to $REF"
+    [ -z "$(git -C "$DIR" status --porcelain --untracked-files=no)" ] || fail "$DIR has local changes; update it by hand."
+    git -C "$DIR" fetch --quiet --tags origin
+    if git -C "$DIR" rev-parse --quiet --verify "refs/tags/$REF" >/dev/null; then
+        git -C "$DIR" -c advice.detachedHead=false checkout --quiet "refs/tags/$REF"
+    else
+        git -C "$DIR" fetch --quiet origin "$REF"
+        git -C "$DIR" checkout --quiet -B "$REF" FETCH_HEAD
+    fi
 elif [ -e "$DIR" ]; then
     fail "$DIR exists and is not a Shepherd checkout. Move it away or set SHEPHERD_DIR."
 else
-    say "Downloading Shepherd to $DIR"
+    say "Downloading Shepherd $REF to $DIR"
     mkdir -p "$(dirname "$DIR")"
-    git clone --quiet --branch "$REF" "$REPO" "$DIR"
+    git -c advice.detachedHead=false clone --quiet --branch "$REF" "$REPO" "$DIR"
 fi
 
 cd "$DIR"
 # When piped from curl, stdin is the script itself: the setup reads the terminal instead
 if [ -t 0 ]; then
     exec python3 onboard.py
-elif [ -r /dev/tty ]; then
+elif { : </dev/tty; } 2>/dev/null; then
     exec python3 onboard.py </dev/tty
 else
     say "Shepherd is downloaded. Finish the setup in a terminal: cd $DIR && ./onboard.py"
