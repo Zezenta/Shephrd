@@ -11,6 +11,7 @@ from shepherd.clients.whatsapp import WhatsAppClient
 from shepherd.coordinator import ShepherdCoordinator, generate_agent_group_title
 from shepherd.registry import ShepherdRegistry
 from shepherd.utils import chunk_markdown, norm_hash
+from tests.helpers import patch_coordinator
 
 OWNER = "593999999999"
 
@@ -36,7 +37,7 @@ class _CoordinatorCase(unittest.IsolatedAsyncioTestCase):
         self.coord.whatsapp.send_message = send
         self.coord.whatsapp.send_message_chunks = send_chunks
         self.coord.whatsapp.send_typing = AsyncMock(return_value=True)
-        self.sender_patch = mock.patch.object(shepherd.coordinator, "ALLOWED_SENDER_IDS", {OWNER})
+        self.sender_patch = patch_coordinator("ALLOWED_SENDER_IDS", {OWNER})
         self.sender_patch.start()
 
     def tearDown(self):
@@ -44,7 +45,7 @@ class _CoordinatorCase(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     def history(self, messages):
-        return mock.patch.object(shepherd.coordinator, "fetch_recent_history", AsyncMock(return_value=messages))
+        return patch_coordinator("fetch_recent_history", AsyncMock(return_value=messages))
 
 
 class TestCommandParsing(unittest.TestCase):
@@ -101,7 +102,7 @@ class TestIncomingMessages(_CoordinatorCase):
 
     async def test_lid_with_device_suffix_is_authorized(self):
         self.register()
-        with mock.patch.object(shepherd.coordinator, "ALLOWED_SENDER_IDS", {"65987"}):
+        with patch_coordinator("ALLOWED_SENDER_IDS", {"65987"}):
             await self.coord.handle_whatsapp_message(self.msg("hola", sender="65987:3@lid"))
         self.coord.herdr.prompt_agent.assert_awaited_once_with("w1:p1", "hola")
 

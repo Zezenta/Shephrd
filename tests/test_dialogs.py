@@ -21,6 +21,7 @@ from shepherd.dialogs import (
 )
 from shepherd.parsers import history
 from tests.test_reliability import _Case
+from tests.helpers import patch_coordinator
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "claude_dialogs")
 
@@ -366,7 +367,7 @@ class TestDialogFlow(_Case):
             ("get_claude_pending_tool_uses", lambda s: [self.pending] if self.pending else []),
             ("get_claude_plan", lambda s: ""),
         ):
-            patcher = mock.patch.object(shepherd.coordinator, name, value)
+            patcher = patch_coordinator(name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -423,7 +424,7 @@ class TestDialogFlow(_Case):
 
     async def test_plan_without_tool_call_in_transcript(self):
         self.screen = fixture("exit_plan")
-        with mock.patch.object(shepherd.coordinator, "get_claude_plan", lambda s: "# The plan"):
+        with patch_coordinator("get_claude_plan", lambda s: "# The plan"):
             await self.show()
         self.assertIn("*The plan*", self.sent[0])
 
@@ -482,7 +483,7 @@ class TestDialogFlow(_Case):
         self.coord.herdr.prompt_agent.assert_awaited_once()
 
     async def test_waits_for_the_tool_call_in_the_transcript(self):
-        patcher = mock.patch.object(shepherd.coordinator, "DIALOG_CONTEXT_WAIT_SECONDS", 60)
+        patcher = patch_coordinator("DIALOG_CONTEXT_WAIT_SECONDS", 60)
         patcher.start()
         self.addCleanup(patcher.stop)
         await self.show()
@@ -500,7 +501,7 @@ class TestDialogFlow(_Case):
     async def test_plan_comes_from_the_plan_file(self):
         self.screen = fixture("exit_plan")
         self.pending = {"id": "t1", "name": "ExitPlanMode", "input": {"plan": "old plan"}}
-        with mock.patch.object(shepherd.coordinator, "get_claude_plan", lambda s: "# Revised plan"):
+        with patch_coordinator("get_claude_plan", lambda s: "# Revised plan"):
             await self.show()
         self.assertIn("*Revised plan*", self.sent[0])
         self.assertNotIn("old plan", self.sent[0])
@@ -510,7 +511,7 @@ class TestDialogFlow(_Case):
         self.screen = fixture("exit_plan")
         self.live["agent_status"] = "idle"
         self.coord.last_seen_status["w1:p1"] = "working"
-        with mock.patch.object(shepherd.coordinator, "fetch_recent_history", AsyncMock(return_value=[])):
+        with patch_coordinator("fetch_recent_history", AsyncMock(return_value=[])):
             await self.coord.poll_agent_terminal_changes()
         self.assertTrue(any("[Plan]" in s for s in self.sent))
         await self.coord.handle_whatsapp_message(self.wa("2"))
@@ -523,12 +524,12 @@ class TestDialogFlow(_Case):
         self.coord.last_seen_status["w1:p1"] = "idle"
         self.coord.last_seen_seq["w1:p1"] = 0
         self.coord.last_seen_mtime["w1:p1"] = 0.0
-        with mock.patch.object(shepherd.coordinator, "fetch_recent_history", AsyncMock(return_value=[])):
+        with patch_coordinator("fetch_recent_history", AsyncMock(return_value=[])):
             await self.coord.poll_agent_terminal_changes()
         self.coord.herdr.read_screen.assert_not_called()
 
     async def test_poll_shows_dialog_and_forgets_it_when_unblocked(self):
-        with mock.patch.object(shepherd.coordinator, "fetch_recent_history", AsyncMock(return_value=[])):
+        with patch_coordinator("fetch_recent_history", AsyncMock(return_value=[])):
             await self.coord.poll_agent_terminal_changes()
             self.assertTrue(any("[Permiso]" in s for s in self.sent))
             self.assertIn("g@g.us", self.coord._dialogs)

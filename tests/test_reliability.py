@@ -17,6 +17,9 @@ from shepherd.clients.whatsapp import ChunksResult, SendStatus, WhatsAppClient
 from shepherd.commands import COMMAND_METHODS, CommandHandlers
 from shepherd.coordinator import ShepherdCoordinator
 from shepherd.utils import norm_hash
+from tests.helpers import patch_coordinator
+import shepherd.utils
+import shepherd.constants
 
 OWNER = "593999999999"
 
@@ -45,7 +48,7 @@ class _Case(unittest.IsolatedAsyncioTestCase):
             return status
 
         wa.send_message = send
-        patcher = mock.patch.object(shepherd.coordinator, "ALLOWED_SENDER_IDS", {OWNER})
+        patcher = patch_coordinator("ALLOWED_SENDER_IDS", {OWNER})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.entry = {
@@ -55,7 +58,7 @@ class _Case(unittest.IsolatedAsyncioTestCase):
         self.coord.registry.data["agents"]["fp"] = self.entry
 
     async def sync(self, messages):
-        with mock.patch.object(shepherd.coordinator, "fetch_recent_history", AsyncMock(return_value=messages)):
+        with patch_coordinator("fetch_recent_history", AsyncMock(return_value=messages)):
             return await self.coord.sync_missing_history(self.entry)
 
     def wa(self, body):
@@ -129,7 +132,7 @@ class TestSessionWait(_Case):
         self.coord.herdr.list_agents = AsyncMock(return_value=[agent])
         for key in self.coord._sessionless_since:
             self.coord._sessionless_since[key] -= elapsed
-        with mock.patch.object(shepherd.coordinator, "fetch_recent_history", AsyncMock(return_value=[])):
+        with patch_coordinator("fetch_recent_history", AsyncMock(return_value=[])):
             await self.coord.sync_agents()
 
     async def test_reopened_workspace_reconnects_without_a_second_group(self):
@@ -152,7 +155,7 @@ class TestSessionWait(_Case):
             self.coord.whatsapp.get_groups.return_value = {
                 "success": True, "groups": {"found@g.us": {"subject": title, "linkedParent": parent}},
             }
-            with mock.patch.object(shepherd.coordinator, "COMMUNITY_JID", "mine@g.us"):
+            with patch_coordinator("COMMUNITY_JID", "mine@g.us"):
                 await self.tick(session="probe")
             self.assertEqual(self.coord.whatsapp.create_community_group.call_count, created)
 
@@ -210,7 +213,7 @@ class TestDelivery(_Case):
 
     async def test_chunked_message_resumes_where_it_failed(self):
         text = "\n".join(f"line {i} " + "x" * 90 for i in range(100))
-        expected = shepherd.coordinator.chunk_markdown(text, max_chunk=shepherd.coordinator.MAX_MESSAGE_CHUNK)
+        expected = shepherd.utils.chunk_markdown(text, max_chunk=shepherd.config.MAX_MESSAGE_CHUNK)
         self.assertGreater(len(expected), 2)
         self.outcomes = [SendStatus.SENT, SendStatus.NOT_SENT]
         with mock.patch("shepherd.clients.whatsapp.asyncio.sleep", AsyncMock()):
@@ -271,7 +274,7 @@ class TestCommands(_Case):
     def test_every_command_has_a_handler(self):
         for method in COMMAND_METHODS.values():
             self.assertTrue(asyncio.iscoroutinefunction(getattr(CommandHandlers, method)))
-        self.assertTrue(shepherd.coordinator.BARE_COMMANDS <= shepherd.coordinator.SHEPHERD_COMMANDS)
+        self.assertTrue(shepherd.constants.BARE_COMMANDS <= shepherd.constants.SHEPHERD_COMMANDS)
 
     async def test_every_command_answers(self):
         self.coord.herdr.send_keys_agent = AsyncMock(return_value=True)

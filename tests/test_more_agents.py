@@ -10,6 +10,7 @@ from unittest import mock
 from shepherd.coordinator import generate_agent_group_title
 from shepherd.parsers import history
 from shepherd.parsers.history import fetch_recent_history, get_opencode_history, get_pi_history, has_transcript
+from tests.helpers import patch_coordinator
 
 
 class _Tmp(unittest.TestCase):
@@ -144,8 +145,8 @@ class TestScreenAgentTurn(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.case.sent, [])
         await self.poll("working")
         self.screen = "> arregla el test\n\nListo, el test pasa."
-        with mock.patch("shepherd.coordinator.extract_latest_response", lambda out: out.split("\n\n")[-1]), \
-                mock.patch("shepherd.coordinator.is_terminal_still_working", lambda out: False):
+        with patch_coordinator("extract_latest_response", lambda out: out.split("\n\n")[-1]), \
+                patch_coordinator("is_terminal_still_working", lambda out: False):
             await self.poll("idle")
             await self.poll("idle")
         self.assertEqual(self.case.sent, ["Listo, el test pasa."])

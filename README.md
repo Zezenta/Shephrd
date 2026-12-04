@@ -17,7 +17,13 @@ herdr-whatsapp/
 │   ├── transcription.py      # Voice notes: OpenAI, Groq, Mistral, Deepgram, ElevenLabs, AssemblyAI, Gemini, local
 │   ├── transcribe_worker.py  # Local faster-whisper process
 │   ├── registry.py           # Atomic JSON registry persistence
-│   ├── coordinator.py        # Core ShepherdCoordinator orchestration
+│   ├── coordinator.py        # ShepherdCoordinator: brings the parts below together
+│   ├── constants.py          # Timings and command sets
+│   ├── sync_groups.py        # Herdr agents to WhatsApp groups
+│   ├── sync_history.py       # Transcript to group, without repeats
+│   ├── inbound.py            # Messages, voice notes and images from WhatsApp
+│   ├── dialog_flow.py        # Permission, question and plan dialogs
+│   ├── turns.py              # Agent state: typing, finished turns, desktop prompts
 │   ├── commands.py           # WhatsApp command handlers (`@command(...)`)
 │   ├── dialogs.py            # Agent dialogs (permissions, questions, plans) and their answers
 │   ├── clients/

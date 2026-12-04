@@ -15,6 +15,7 @@ from shepherd.parsers import history
 from shepherd.transcription import Transcript
 from shepherd.utils import norm_hash
 from tests.test_reliability import _Case
+from tests.helpers import patch_coordinator
 
 
 class _ImageCase(_Case):
@@ -38,7 +39,7 @@ class _ImageCase(_Case):
         self.wait(0.15)
 
     def wait(self, seconds):
-        patcher = mock.patch.object(shepherd.coordinator, "IMAGE_WAIT_SECONDS", seconds)
+        patcher = patch_coordinator("IMAGE_WAIT_SECONDS", seconds)
         patcher.start()
         self.addCleanup(patcher.stop)
 

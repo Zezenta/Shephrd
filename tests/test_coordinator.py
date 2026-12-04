@@ -5,6 +5,8 @@ from unittest import mock
 
 import shepherd.coordinator
 from shepherd.coordinator import ShepherdCoordinator
+from tests.helpers import patch_coordinator
+import shepherd.config
 
 OWNER = "593999999999"
 _tmpdir = None
@@ -14,7 +16,7 @@ _sender_patch = None
 def setUpModule():
     global _tmpdir, _sender_patch
     _tmpdir = tempfile.TemporaryDirectory()
-    _sender_patch = mock.patch.object(shepherd.coordinator, "ALLOWED_SENDER_IDS", {OWNER})
+    _sender_patch = patch_coordinator("ALLOWED_SENDER_IDS", {OWNER})
     _sender_patch.start()
 
 
@@ -197,9 +199,7 @@ class TestCoordinatorHistorySync(unittest.IsolatedAsyncioTestCase):
                 },
             ]
 
-        import shepherd.coordinator
-        orig_fetch = shepherd.coordinator.fetch_recent_history
-        shepherd.coordinator.fetch_recent_history = mock_history
+        fetch_patch = patch_coordinator("fetch_recent_history", mock_history).start()
 
         sent_messages = []
         async def mock_send_chunks(jid, chunks, delay=0.4):
@@ -224,7 +224,7 @@ class TestCoordinatorHistorySync(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sent_count2, 0)
             self.assertEqual(len(sent_messages), 1)
         finally:
-            shepherd.coordinator.fetch_recent_history = orig_fetch
+            fetch_patch.stop()
 
 
 class TestCoordinatorMultiAgentAndTabs(unittest.IsolatedAsyncioTestCase):
@@ -470,7 +470,7 @@ class TestCoordinatorMultiAgentAndTabs(unittest.IsolatedAsyncioTestCase):
                 "groups": {
                     "claimed_group@g.us": {
                         "subject": "📁 workspace · Tab 2 (Agy)",
-                        "linkedParent": shepherd.coordinator.COMMUNITY_JID,
+                        "linkedParent": shepherd.config.COMMUNITY_JID,
                     }
                 }
             }
