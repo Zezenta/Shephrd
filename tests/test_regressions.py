@@ -1,5 +1,6 @@
 """Regression tests for bugs found in the codebase review."""
 
+import asyncio
 import os
 import tempfile
 import unittest
@@ -141,10 +142,9 @@ class TestIncomingMessages(_CoordinatorCase):
     async def test_sh_timeout_kills_child_processes(self):
         self.register()
         marker = os.path.join(self.tmp.name, "late")
-        with mock.patch("asyncio.wait_for", side_effect=TimeoutError):
+        with mock.patch("asyncio.wait_for", side_effect=asyncio.TimeoutError):
             await self.coord.handle_whatsapp_message(self.msg(f"/sh (sleep 1; touch {marker}) & sleep 30"))
         self.assertIn("Timed Out", self.sent[-1])
-        import asyncio
         await asyncio.sleep(1.5)
         self.assertFalse(os.path.exists(marker), "background child survived the timeout")
 

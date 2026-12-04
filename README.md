@@ -1,207 +1,236 @@
-# Shepherd: Herdr-to-WhatsApp Community Multi-Agent Coordinator
+# 🐑 Shepherd
 
-Shepherd connects live AI coding agents running inside **Herdr** terminal multiplexer panes directly to dedicated WhatsApp group chats nested inside a single WhatsApp **Community** named **Shepherd**.
+**Run your AI coding agents from WhatsApp.**
 
----
+[![CI](https://github.com/Zezenta/herdr-whatsapp/actions/workflows/ci.yml/badge.svg)](https://github.com/Zezenta/herdr-whatsapp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 
-## 🏛️ Architecture & Project Structure
+Shepherd gives every agent running in [Herdr](https://herdr.dev) its own WhatsApp group: Claude Code, Codex, OpenCode, Gemini and the rest. You see what they answer, send them prompts, voice notes and screenshots, and approve their permissions from your phone. You keep working while away from the computer, and the conversation stays in sync with the terminal, both ways.
 
 ```text
-herdr-whatsapp/
-├── shepherd/
-│   ├── __init__.py           # Package root
-│   ├── config.py             # Centralized config (JIDs, endpoints, timeouts, env vars)
-│   ├── utils.py              # SHA-256 deduplication hashing & smart markdown chunking
-│   ├── wa_format.py          # Markdown from agents to WhatsApp formatting
-│   ├── images.py             # Incoming images and their grouping
-│   ├── transcription.py      # Voice notes: OpenAI, Groq, Mistral, Deepgram, ElevenLabs, AssemblyAI, Gemini, local
-│   ├── transcribe_worker.py  # Local faster-whisper process
-│   ├── registry.py           # Atomic JSON registry persistence
-│   ├── coordinator.py        # ShepherdCoordinator: brings the parts below together
-│   ├── constants.py          # Timings and command sets
-│   ├── sync_groups.py        # Herdr agents to WhatsApp groups
-│   ├── sync_history.py       # Transcript to group, without repeats
-│   ├── inbound.py            # Messages, voice notes and images from WhatsApp
-│   ├── dialog_flow.py        # Permission, question and plan dialogs
-│   ├── turns.py              # Agent state: typing, finished turns, desktop prompts
-│   ├── commands.py           # WhatsApp command handlers (`@command(...)`)
-│   ├── dialogs.py            # Agent dialogs (permissions, questions, plans) and their answers
-│   ├── clients/
-│   │   ├── __init__.py
-│   │   ├── herdr.py          # Herdr UNIX socket & CLI async client
-│   │   └── whatsapp.py       # WhatsApp Bridge async client (aiohttp pool)
-│   └── parsers/
-│       ├── __init__.py
-│       ├── history.py        # Agy, Codex, Hermes, Claude Code, OpenCode & Pi transcript parsers
-│       └── terminal.py       # ANSI stripper, thought filter, prompt extractor & idle detector
-├── tests/                    # Automated test suite
-│   ├── __init__.py
-│   ├── fixtures/claude_dialogs/  # Real Claude Code dialog screens
-│   ├── test_coordinator.py
-│   ├── test_dialogs.py
-│   ├── test_herdr_client.py
-│   ├── test_claude_history.py
-│   ├── test_images.py
-│   ├── test_parsers.py
-│   ├── test_registry.py
-│   ├── test_regressions.py
-│   ├── test_reliability.py
-│   ├── test_transcription.py
-│   ├── test_utils.py
-│   └── test_whatsapp_client.py
-├── requirements.txt
-├── bridge/                   # WhatsApp bridge (from Hermes Agent, MIT) with Shepherd's endpoints
-├── onboard.py                # Guided setup for a new machine
-├── shepherd_daemon.py        # Entrypoint runner script for systemd
-└── shepherd_registry.json    # Agent-to-Group mappings (live state, git-ignored)
+📁 api · backend (Claude)
+──────────────────────────────────────────────
+You        🎙️ "add rate limiting to the login endpoint and run the tests"
+Shepherd   🎙️ groq
+           add rate limiting to the login endpoint and run the tests
+Claude     I'll add a sliding-window limiter to `POST /login`…
+Shepherd   🔐 [Permission]
+           Bash command
+           npm test -- auth
+           *1.* Yes
+           *2.* Yes, and don't ask again for npm test commands
+           *3.* No
+           _Reply with the number. To add instructions: `3 <text>`._
+You        1
+Shepherd   ✅ Answered: Yes
+Claude     *Done.* Login allows 5 attempts per minute per IP; 42 tests pass.
 ```
 
----
+## Features
 
-## ⚡ Features
+- **One group per agent**, inside a WhatsApp community of its own. It is created when the agent starts and reconnected when you reopen the project; split panes and tabs get separate groups.
+- **Both ways**: replies reach your phone, and what you type on the computer appears in the chat as `[PROMPT]`.
+- **Permissions, questions and plans** arrive with numbered options and the full command, diff or plan. Answer with `2`, `1 3`, `3 <instructions>`, plain text or a voice note.
+- **Voice notes** are transcribed and sent as prompts, by OpenAI, Groq, Mistral, Deepgram, ElevenLabs, AssemblyAI, Gemini, or a local Whisper model with no key at all.
+- **Images**: send screenshots and the agent receives them as attachments.
+- **Readable on a phone**: Markdown becomes WhatsApp formatting, tables become aligned blocks, and long replies are split without breaking code.
+- **Commands** for when you need the terminal: `/stop`, `/status`, `/git`, `/diff`, `/read`, `/sh`, `/keys`, `/history`…
+- **Reliable delivery**: nothing is lost or repeated across restarts, network cuts or a slow WhatsApp; sends are spaced out to avoid bans.
+- **Private by design**: only your number can give orders, the services talk over private Unix sockets, and nothing is sent anywhere but WhatsApp and the speech provider you choose. See [SECURITY.md](SECURITY.md).
 
-1. **WhatsApp Community Integration**:
-   - Automatically provisions and maps dedicated WhatsApp group chats inside the `Shepherd` Community.
-   - Agents sharing one tab (split panes) get distinct groups, tagged with the pane (`· p4`).
-2. **Persistent Fingerprinting & Resumption**:
-   - Recognizes agent sessions across restarts and reconnects to the same existing chat.
-   - Works with every agent Herdr detects. Replies come from the session log for Claude Code, Codex, Agy (Antigravity CLI), Hermes, OpenCode and Pi. Other agents (Gemini, Copilot, Cursor, Kimi, Qwen, Grok, Amp...) are read from their screen when Herdr reports the turn finished, which is best effort.
-   - Waits for a starting agent to report its session, so reopening a workspace never creates a second group.
-   - Pre-seeds known messages to prevent history replay when restarting sessions.
-3. **Bi-Directional Messaging**:
-   - **Phone → Herdr**: Routes messages directly to agent panes via `herdr agent prompt`.
-   - **Herdr → Phone**: Senders, responses, approval dialogs (`blocked`), and desktop prompts (`[PROMPT]`).
-4. **Smart Markdown Chunker & Outbound Rate Limiter**:
-   - Agent replies are converted from Markdown to WhatsApp formatting (`**bold**` → `*bold*`, headings, links, tables as aligned blocks); code is left untouched.
-   - Breaks long messages (>3800 chars) along paragraph and code fence boundaries without breaking syntax.
-   - Sequential lock and rate limiter (minimum 350ms spacing + exponential backoff) to eliminate flood bans.
-   - Only retries sends that surely did not reach the bridge, so a slow bridge never causes duplicates.
-   - A long message that fails halfway resumes at the failed chunk; failed deliveries back off (15s to 5 min) and keep their order.
-   - After an outage, the backlog since the last delivered message is sent (within the last 200 messages).
-5. **Atomic Registry Persistence & Stale Pruning**:
-   - Atomic temporary file swap (`.tmp` + `os.replace`) prevents JSON corruption upon unexpected reboots.
-   - Automatic and on-demand cleanup of stale offline sessions (`/prune`).
-6. **Proactive Bridge Heartbeat & Auto-Reconnect**:
-   - Continuous background health monitoring of the WhatsApp Bridge with automatic webhook re-registration on recovery.
-7. **WhatsApp Commands & Multi-Prefix Controls**:
-   - Supports `/`, `-`, `!` prefixes. Without a prefix, only a one-word message (`status`, `git`, `clear`) or `history N` / `logs N` counts as a command; anything else is a prompt for the agent.
-   - `//comando` envía `/comando` al agente sin que Shepherd lo intercepte (ej. `//clear` para el `/clear` de Claude). Los comandos que Shepherd no conoce (`/compact`, `/model`) también llegan al agente.
-   - `/stop`, `/quit`, `/exit` o `/cancel`: Interrumpe la acción actual del agente (`Ctrl+C`).
-   - `/clear` o `/reset`: Limpia el estado de escritura y banderas en espera.
-   - `/status`: Muestra el estado del agente, pane, modo, sesión, mensajes sincronizados y ruta.
-   - `/mute` o `/unmute`: Silencia o reactiva las transmisiones automáticas del agente.
-   - `/mode [compact|full]`: Configura modo compacto (solo respuesta final) o full (con ecos de prompt).
-   - `/sh <comando>`: Ejecuta un comando en la terminal del workspace de forma no interactiva con timeout.
-   - `/history [N]`: Muestra los últimos N mensajes de la sesión directamente en WhatsApp.
-   - `/git` o `/diff`: Consulta el estado de git (`git status -s` o `git diff --stat`) en el workspace.
-   - `/read <archivo>` o `/cat <archivo>`: Lee las primeras líneas de un archivo del workspace (solo dentro del workspace).
-   - `/cwd`: Muestra la ruta de trabajo actual del agente.
-   - `/prune [horas]`: Limpia del registro sesiones inactivas offline (por defecto > 72h).
-   - `/metrics`: Muestra métricas de uptime, agentes conectados y mensajes despachados.
-   - `/logs [N]`: Muestra las últimas N líneas del log del daemon `shepherd.service`.
-   - `/keys <tecla> [tecla...]` o `/ctrl <letra>`: Envía teclas de control (`C-c`, `Enter`) al terminal.
-   - `/list` o `/agents`: Lista todos los agentes activos en Herdr.
-   - `/ping`: Verifica conectividad con el daemon.
-   - `/help`: Muestra la guía de comandos.
+## Supported agents
 
-8. **Voice notes**:
-   - A WhatsApp voice note is transcribed, echoed in the group (`🎙️`) and sent to the agent as a prompt. It is never run as a Shepherd command.
-   - Every provider with a key is tried in this order: OpenAI (`whisper-1`), Groq (`whisper-large-v3-turbo`), Mistral (`voxtral-mini-latest`), Deepgram (`nova-3`), ElevenLabs (`scribe_v2`), AssemblyAI (the account's default model) and Gemini (`gemini-2.5-flash`). If one fails in any way (network, quota, timeout), the next one is tried, and finally the audio is transcribed locally with `faster-whisper`, using models already downloaded: `large-v3-turbo`, then `small`.
-   - `SHEPHERD_STT_PROVIDERS` changes the order or limits the list, e.g. `groq,local`. Leaving `local` out means the audio never stays on this machine if the providers fail. `SHEPHERD_STT_<PROVIDER>_MODEL` changes a provider's model.
-   - The echo in the group says which engine transcribed it.
-9. **Dialogs (permissions, questions, plans)**:
-   - Every choice dialog an agent shows reaches the group with its options numbered: tool permissions (Bash, edits, new files, MCP...), Claude's questions (single and multiple choice, several questions in a row, previews, the review screen), plan approval and the trust-folder prompt.
-   - The full command, diff, new file or plan comes from Claude's transcript and plan file, since the screen cuts them off. A dialog that follows another one without the agent leaving "blocked" is sent too, and so is a plan approval Herdr reports as idle.
-   - Reply with the number (`2`), several numbers in a multiple choice (`1 3`, `1 4 <text>` for the typed option), `N <text>` to add instructions to a permission, or just text: it answers "Type something", becomes the change requested to a plan, or rejects a permission with that instruction. `sí` / `no` and voice notes work too.
-   - Before pressing anything Shepherd checks that the dialog on screen is still the one answered; if it changed, the new one is sent and nothing is pressed. Keys go one at a time, and a dialog that did not react is reported.
-   - Dialogs Shepherd does not recognize are sent as they look on screen; a reply is typed into the agent, and `/keys` sends keys (`/keys esc`, `/keys down`, `/keys enter`).
-10. **Images**:
-   - Send one or several images: Shepherd waits until 5 quiet seconds pass (`SHEPHERD_IMAGE_WAIT`) and submits them as one prompt, together with captions and any text or voice note sent meanwhile.
-   - Claude Code, Codex and Agy receive them as native attachments, as if pasted in Herdr. Other agents receive the file paths.
-   - `/stop` and `/clear` discard images still waiting. JPG, PNG, WebP and GIF are supported, also when sent as a document.
+| Agent | Replies | Desktop prompts | Dialogs | Images |
+|---|---|---|---|---|
+| Claude Code | ✅ from its transcript | ✅ | ✅ numbered, with the full command, diff or plan | ✅ attached |
+| Codex | ✅ from its transcript | ✅ | numbered when recognized, otherwise as on screen | ✅ attached |
+| Antigravity CLI (`agy`) | ✅ from its transcript | ✅ | numbered when recognized, otherwise as on screen | ✅ attached |
+| OpenCode | ✅ from its database | ✅ | numbered when recognized, otherwise as on screen | file paths |
+| Pi, Hermes | ✅ from their transcripts | ✅ | numbered when recognized, otherwise as on screen | file paths |
+| Gemini, Copilot, Cursor, Amp, Kimi, Qwen, Grok… | ⚠️ read from the screen at the end of each turn | ✅ | numbered when recognized, otherwise as on screen | file paths |
 
----
+Every agent Herdr detects works. Reading from the screen is best effort, and so are dialogs of agents other than Claude Code: when Shepherd does not recognize one, it sends the screen and types your reply, and `/keys` presses keys.
 
-## 🚀 Setup on a new machine
+## Install
+
+You need Linux with systemd, Python 3.10+, Node.js 20+, git, [Herdr](https://herdr.dev) and **a second WhatsApp number for the bot** (a cheap prepaid SIM or a WhatsApp Business number on another phone). Your own number stays yours: the bot adds you to its groups.
 
 ```bash
-./onboard.py --check   # only reports what is missing
-./onboard.py           # interactive; run it in a real terminal (it shows a QR)
+curl -fsSL https://raw.githubusercontent.com/Zezenta/herdr-whatsapp/master/install.sh | bash
 ```
 
-It asks for the community name, your number and (optionally) an OpenAI key, links WhatsApp, creates the community, and installs `shepherd-bridge.service` and `shepherd.service`. Hermes is not needed. Both services talk over Unix sockets in `~/.local/share/shepherd/run` (0700), so other users of the machine can neither connect nor impersonate them. It can be run again safely, and refuses to touch services it did not create.
+The installer downloads Shepherd to `~/.local/share/shepherd/app` and starts the guided setup, which:
 
-Several machines can share one WhatsApp bot account: link each with its own QR and give each its own community. Never copy the WhatsApp session between machines, and use a bot number different from yours.
+1. asks for a community name, your number and, optionally, a speech provider key;
+2. installs the dependencies and Herdr's agent integrations;
+3. shows a QR code: scan it with **the bot's** WhatsApp (*Linked devices → Link a device*);
+4. creates the community and starts two user services, `shepherd-bridge` and `shepherd`.
 
----
+Then open an agent in Herdr inside a project folder. Its group appears in the community within seconds. Your home folder is ignored on purpose (`SHEPHERD_IGNORED_CWDS`).
 
-## ⚙️ Configuration
+Run the same command again to update. Setup keeps every step already done.
 
-Personal identifiers live outside the repo, in `~/.config/herdr/shepherd.env` (path overridable with `SHEPHERD_ENV_FILE`). Real environment variables take precedence.
+<details>
+<summary>Manual install</summary>
 
 ```bash
-SHEPHERD_COMMUNITY_JID=1203...@g.us        # Shepherd community
-SHEPHERD_USER_PHONE=593...@s.whatsapp.net  # your number (added to new groups)
-SHEPHERD_USER_LID=659...@lid               # your LID
-SHEPHERD_ALLOWED_SENDERS=                  # extra authorized senders, comma separated
-SHEPHERD_IGNORED_CWDS=~                    # folders whose agents never get a group
-SHEPHERD_OPENAI_API_KEY=                   # voice notes via OpenAI (falls back to OPENAI_API_KEY)
-SHEPHERD_GROQ_API_KEY=                     # or GROQ_API_KEY
-SHEPHERD_MISTRAL_API_KEY=                  # or MISTRAL_API_KEY
-SHEPHERD_DEEPGRAM_API_KEY=                 # or DEEPGRAM_API_KEY
-SHEPHERD_ELEVENLABS_API_KEY=               # or ELEVENLABS_API_KEY
-SHEPHERD_ASSEMBLYAI_API_KEY=               # or ASSEMBLYAI_API_KEY
-SHEPHERD_GEMINI_API_KEY=                   # or GEMINI_API_KEY / GOOGLE_API_KEY
-SHEPHERD_STT_PROVIDERS=                    # order, e.g. groq,openai,local (default: all with a key, then local)
-SHEPHERD_STT_GROQ_MODEL=                   # per provider: SHEPHERD_STT_<PROVIDER>_MODEL
-SHEPHERD_STT_TIMEOUT=60                    # seconds per provider
-SHEPHERD_SESSION_WAIT=20                   # seconds to wait for an agent's session before creating its group
-SHEPHERD_IMAGE_WAIT=5                      # quiet seconds before sending images
-SHEPHERD_STT_LANGUAGE=                     # e.g. es; empty detects the language
+git clone https://github.com/Zezenta/herdr-whatsapp.git
+cd herdr-whatsapp
+./onboard.py --check   # reports what is missing, changes nothing
+./onboard.py           # interactive: run it in a real terminal
+```
+
+</details>
+
+<details>
+<summary>On a server</summary>
+
+Install Shepherd on the server where Herdr runs, over a normal SSH session. Setup enables *linger* so the services keep running after you log out; if it cannot, it prints the `sudo loginctl enable-linger` command to run.
+
+Several machines can share one bot number: link each with its own QR and give each its own community. Never copy the WhatsApp session between machines.
+
+</details>
+
+## Using it
+
+Anything you write in an agent's group is sent to the agent as a prompt. Commands start with `/` (or `-` or `!`). A one-word message such as `status` or `stop` is also a command; anything longer is a prompt.
+
+| Command | What it does |
+|---|---|
+| `/stop` | Interrupt the agent (Ctrl+C) |
+| `/status` | Agent state, pane, session and folder |
+| `/history [N]` | The last N messages of the session |
+| `/git`, `/diff` | `git status` or `git diff --stat` of the workspace |
+| `/read <file>` | The first lines of a file in the workspace |
+| `/sh <command>` | Run a shell command in the workspace (20 s timeout) |
+| `/keys <key>…`, `/ctrl <letter>` | Send keys to the terminal: `/keys esc`, `/keys down enter`, `/ctrl c` |
+| `/mute`, `/unmute` | Pause or resume the agent's messages in this group |
+| `/mode compact\|full` | Final answers only, or also echo desktop prompts |
+| `/list` | Every agent in Herdr |
+| `/clear` | Reset the typing indicator and waiting state |
+| `/prune [hours]` | Forget agents offline for longer than that |
+| `/metrics`, `/logs [N]`, `/ping`, `/help` | Daemon status and help |
+| `//command` | Send `/command` to the agent itself, e.g. `//compact` |
+
+Slash commands Shepherd does not know (`/model`, `/compact`) go to the agent unchanged.
+
+**Dialogs.** When an agent asks for permission, asks a question or proposes a plan, the group receives the options numbered. Reply with:
+
+- `2`: choose option 2;
+- `1 3`: several options in a multiple choice;
+- `3 use the staging database`: an option plus instructions;
+- plain text: answers "Type something", requests changes to a plan, or rejects a permission with that reason;
+- `yes` / `no`, or a voice note.
+
+Before pressing anything Shepherd checks that the dialog on screen is still the one you answered. If it changed, you get the new one and nothing is pressed.
+
+**Voice notes** are echoed in the group with the engine that transcribed them, then sent as a prompt (never as a command).
+
+**Images** wait 5 quiet seconds so an album, its captions and the text you send next become one prompt. `/stop` and `/clear` drop images still waiting.
+
+## Configuration
+
+Settings live in `~/.config/herdr/shepherd.env` (mode 0600). Setup writes the required ones; environment variables override the file.
+
+```bash
+# Written by setup
+SHEPHERD_COMMUNITY_JID=...@g.us        # the community
+SHEPHERD_USER_PHONE=...@s.whatsapp.net # your number, added to every group
+SHEPHERD_USER_LID=...@lid              # your WhatsApp LID
+SHEPHERD_ALLOWED_SENDERS=              # more numbers allowed to give orders, comma separated
+
+# Agents
+SHEPHERD_IGNORED_CWDS=~                # folders whose agents never get a group
+SHEPHERD_SESSION_WAIT=20               # seconds to wait for a new agent's session before creating its group
+SHEPHERD_IMAGE_WAIT=5                  # quiet seconds before sending images
+
+# Voice notes: every provider with a key is tried in this order, then the local model
+SHEPHERD_OPENAI_API_KEY=               # whisper-1        (or OPENAI_API_KEY)
+SHEPHERD_GROQ_API_KEY=                 # whisper-large-v3-turbo (or GROQ_API_KEY)
+SHEPHERD_MISTRAL_API_KEY=              # voxtral-mini-latest (or MISTRAL_API_KEY)
+SHEPHERD_DEEPGRAM_API_KEY=             # nova-3           (or DEEPGRAM_API_KEY)
+SHEPHERD_ELEVENLABS_API_KEY=           # scribe_v2        (or ELEVENLABS_API_KEY)
+SHEPHERD_ASSEMBLYAI_API_KEY=           # account default  (or ASSEMBLYAI_API_KEY)
+SHEPHERD_GEMINI_API_KEY=               # gemini-2.5-flash (or GEMINI_API_KEY / GOOGLE_API_KEY)
+SHEPHERD_STT_PROVIDERS=                # e.g. groq,local; "local" alone keeps audio on this machine
+SHEPHERD_STT_<PROVIDER>_MODEL=         # another model, e.g. SHEPHERD_STT_GROQ_MODEL=whisper-large-v3
+SHEPHERD_STT_LANGUAGE=                 # e.g. en; empty detects it
+SHEPHERD_STT_PROMPT=commit, push, ...  # words to spell correctly
 SHEPHERD_STT_LOCAL_MODELS=large-v3-turbo,small
-SHEPHERD_STT_PROMPT=commit, push, ...      # vocabulary hint for technical words
-WHATSAPP_BRIDGE_URL=http://127.0.0.1:3100   # or unix:/path/bridge.sock
-SHEPHERD_WEBHOOK_SOCKET=                   # Unix socket instead of port 3150 (folder must be 0700)
-SHEPHERD_WEBHOOK_TOKEN=                    # optional; generated automatically if unset
+SHEPHERD_STT_TIMEOUT=60                # seconds per provider
 ```
 
-**Security:** only messages whose sender matches `SHEPHERD_USER_PHONE`, `SHEPHERD_USER_LID` or `SHEPHERD_ALLOWED_SENDERS` are acted upon. This matters because `/sh` runs arbitrary shell commands in the workspace.
+The local model needs `pip install faster-whisper` in Shepherd's environment (`~/.local/share/shepherd/app/.venv`) and a downloaded model. It uses up to 2 GB of RAM.
 
-`POST /webhook` also requires a secret token (`?token=...`). It is generated on first start in `~/.config/herdr/shepherd_webhook.token` (mode 0600), and Shepherd includes it in the URL it registers with the bridge, so nothing has to be configured.
+## How it works
 
----
+```text
+ Herdr panes ──(socket, CLI)──▶ Shepherd ──(Unix socket)──▶ WhatsApp bridge ──▶ WhatsApp
+ agent transcripts ──(read)───▶  (Python)  ◀──(webhook)───── (Node, Baileys)  ◀──
+```
 
-## 📡 HTTP Endpoints
+- Shepherd polls Herdr for agents and their state (working, blocked, idle) and gives each one a group.
+- Replies come from each agent's own transcript (JSONL files, OpenCode's SQLite database), so they arrive complete and in order. Agents without one are read from the screen when their turn ends.
+- Messages from WhatsApp reach Shepherd through the bridge's webhook and are typed into the agent with `herdr agent prompt`.
+- State lives in `shepherd_registry.json` (written atomically), so restarts never resend or lose messages.
 
-El daemon expone en `http://127.0.0.1:3150`:
-- `POST /webhook`: Receptor de mensajes entrantes desde WhatsApp Bridge (requiere token). Responde de inmediato y procesa en segundo plano.
-- `GET /health`: Chequeo de salud (`{"status": "ok", "uptime_seconds": ..., "online_agents": ...}`).
-- `GET /metrics` o `GET /status`: Métricas completas de runtime en formato JSON.
+The bridge in `bridge/` comes from [Hermes Agent](https://github.com/NousResearch/hermes-agent) (MIT), with endpoints Shepherd needs. See [bridge/README.md](bridge/README.md).
 
----
+<details>
+<summary>Project layout</summary>
 
-## 🧪 Testing
+```text
+shepherd/
+├── coordinator.py      # ShepherdCoordinator: brings the parts below together
+├── sync_groups.py      # Herdr agents → WhatsApp groups
+├── sync_history.py     # transcripts → groups, without repeats
+├── inbound.py          # messages, voice notes and images from WhatsApp
+├── dialog_flow.py      # permission, question and plan dialogs in the chat
+├── turns.py            # agent state: typing, finished turns, desktop prompts
+├── commands.py         # /commands
+├── dialogs.py          # reading dialogs from the screen and parsing answers
+├── transcription.py    # speech providers and the local fallback
+├── wa_format.py        # Markdown → WhatsApp
+├── parsers/            # agent transcripts and terminal screens
+└── clients/            # Herdr and WhatsApp bridge clients
+bridge/                 # WhatsApp bridge (Node)
+onboard.py              # guided setup
+install.sh              # one-line installer
+shepherd_daemon.py      # service entry point
+tests/                  # unit and integration tests
+```
 
-Run the automated test suite with:
+</details>
+
+## Running it
+
+```bash
+systemctl --user status shepherd shepherd-bridge   # state
+systemctl --user restart shepherd                  # after changing the config
+journalctl --user -u shepherd -f                   # live log
+./onboard.py --check                               # what is missing
+```
+
+**No group appears.** The agent's folder may be ignored (your home folder is by default), or Herdr has not reported the agent's session yet. Shepherd waits up to 20 s for it. Check `./onboard.py --check` for outdated Herdr integrations.
+
+**Your messages are ignored.** The sender must match `SHEPHERD_USER_PHONE` or `SHEPHERD_USER_LID`. Run `./onboard.py` again to resolve the LID.
+
+**WhatsApp disconnected.** `journalctl --user -u shepherd-bridge` shows why. If the device was removed from the phone, run `./onboard.py` again to show a new QR.
+
+## Development
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m unittest discover tests
 ```
 
----
+The tests need neither Herdr nor WhatsApp. CI runs them on Python 3.10 to 3.14, together with lint, the bridge's syntax check and ShellCheck.
 
-## 🔧 Service Management
+## Disclaimer
 
-The daemon runs continuously as a user systemd service:
+Shepherd is not affiliated with WhatsApp, Meta or Herdr. It uses an unofficial WhatsApp Web client, and automating WhatsApp is against its terms of service: the bot number can be banned. Use a number you can afford to lose. You are responsible for what your agents do when you approve them from your phone.
 
-```bash
-# Check service status
-systemctl --user status shepherd.service
+## License
 
-# Restart service
-systemctl --user restart shepherd.service
-
-# View live logs
-journalctl --user -u shepherd.service -f
-```
+[MIT](LICENSE)
