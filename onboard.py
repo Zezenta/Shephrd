@@ -66,6 +66,13 @@ def must(*cmd, **kwargs) -> None:
         raise SetupError(f"Falló: {' '.join(str(c) for c in cmd)}")
 
 
+# Voice note providers Shepherd knows (shepherd/transcription.py), by the name used in the env file
+VOICE_PROVIDERS = {
+    "openai": "OpenAI", "groq": "Groq", "mistral": "Mistral", "deepgram": "Deepgram",
+    "elevenlabs": "ElevenLabs", "assemblyai": "AssemblyAI", "gemini": "Gemini",
+}
+
+
 def ask(question: str, default: str = "") -> str:
     suffix = f" [{default}]" if default else ""
     return input(f"{question}{suffix}: ").strip() or default
@@ -280,10 +287,18 @@ def ask_settings(env: dict[str, str]) -> dict[str, str]:
     if answer != phone:
         updates["SHEPHERD_USER_LID"] = ""  # belonged to the previous number
 
-    if not env.get("SHEPHERD_OPENAI_API_KEY"):
-        key = getpass.getpass("  API key de OpenAI para notas de voz (Enter para omitir; no se muestra): ").strip()
-        if key:
-            updates["SHEPHERD_OPENAI_API_KEY"] = key
+    if not any(env.get(f"SHEPHERD_{p.upper()}_API_KEY") for p in VOICE_PROVIDERS):
+        names = ", ".join(VOICE_PROVIDERS)
+        print(f"  Notas de voz: {names}. Sin ninguno se usa el modelo local (más lento).")
+        while True:
+            provider = ask("  Proveedor de voz (Enter para omitir)").lower()
+            if not provider or provider in VOICE_PROVIDERS:
+                break
+            print(f"  Elige uno de: {names}")
+        if provider:
+            key = getpass.getpass(f"  API key de {VOICE_PROVIDERS[provider]} (no se muestra): ").strip()
+            if key:
+                updates[f"SHEPHERD_{provider.upper()}_API_KEY"] = key
     return updates
 
 

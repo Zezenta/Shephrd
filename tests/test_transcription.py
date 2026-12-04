@@ -14,6 +14,129 @@ from shepherd.transcription import Transcriber, Transcript, TranscriptionError
 from tests.test_reliability import _Case
 
 
+class TestProviders(unittest.IsolatedAsyncioTestCase):
+    """Each provider gets the request its API expects, and they are tried in order."""
+
+    async def asyncSetUp(self):
+        import json as _json
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = os.path.join(tmp.name, "aud_x.ogg")
+        with open(self.path, "wb") as f:
+            f.write(b"OggS-data")
+        self.seen = []
+        self.fail = set()
+
+        def route(name, reply):
+            async def handler(request):
+                if name in self.fail:
+                    return web.json_response({"error": "no"}, status=401)
+                body = await (request.post() if request.content_type.startswith("multipart") else request.read())
+                if isinstance(body, bytes) and request.content_type == "application/json":
+                    body = _json.loads(body)
+                elif not isinstance(body, bytes):
+                    body = {k: (v.file.read() if hasattr(v, "file") else v) for k, v in body.items()}
+                self.seen.append((name, request.path, dict(request.headers), request.query, body))
+                return web.json_response(reply(request))
+            return handler
+
+        app = web.Application()
+        app.router.add_post("/groq/audio/transcriptions", route("groq", lambda r: {"text": " desde groq "}))
+        app.router.add_post("/mistral/audio/transcriptions", route("mistral", lambda r: {"text": "desde mistral"}))
+        app.router.add_post("/dg", route("deepgram", lambda r: {
+            "results": {"channels": [{"alternatives": [{"transcript": "desde deepgram"}]}]}}))
+        app.router.add_post("/el", route("elevenlabs", lambda r: {"text": "desde elevenlabs"}))
+        app.router.add_post("/aai/upload", route("aai-upload", lambda r: {"upload_url": "https://cdn/x"}))
+        app.router.add_post("/aai/transcript", route("aai-job", lambda r: {"id": "t1", "status": "queued"}))
+        polls = iter([{"status": "processing"}, {"status": "completed", "text": "desde assemblyai"}])
+        app.router.add_get("/aai/transcript/t1", route("aai-poll", lambda r: next(polls)))
+        app.router.add_post("/gm/models/{model}", route("gemini", lambda r: {
+            "candidates": [{"content": {"parts": [{"text": "desde gemini\n"}]}}]}))
+        self.server = TestServer(app)
+        await self.server.start_server()
+        u = lambda p: str(self.server.make_url(p))
+        self.urls = {"groq": u("/groq"), "mistral": u("/mistral"), "deepgram": u("/dg"),
+                     "elevenlabs": u("/el"), "assemblyai": u("/aai"), "gemini": u("/gm")}
+        self.keys = {p: f"k-{p}" for p in self.urls}
+
+    async def asyncTearDown(self):
+        await self.server.close()
+
+    def make(self, providers, keys=None):
+        t = Transcriber(api_key="", keys=self.keys if keys is None else keys, providers=providers,
+                        urls=self.urls, local_models=["tiny"])
+        t._local = AsyncMock(return_value="local")
+        return t
+
+    async def test_each_provider(self):
+        for provider in self.urls:
+            self.seen = []
+            result = await self.make([provider]).transcribe(self.path)
+            self.assertEqual(result, Transcript(f"desde {provider}", provider))
+
+    async def test_groq_and_mistral_speak_openai(self):
+        await self.make(["groq"]).transcribe(self.path)
+        _, path, headers, _, form = self.seen[0]
+        self.assertEqual(headers["Authorization"], "Bearer k-groq")
+        self.assertEqual(form["model"], "whisper-large-v3-turbo")
+        self.assertEqual(form["file"], b"OggS-data")
+        self.seen = []
+        await self.make(["mistral"]).transcribe(self.path)
+        self.assertEqual(self.seen[0][4]["model"], "voxtral-mini-latest")
+        self.assertNotIn("prompt", self.seen[0][4])
+
+    async def test_deepgram_request(self):
+        await self.make(["deepgram"]).transcribe(self.path)
+        _, _, headers, query, body = self.seen[0]
+        self.assertEqual(headers["Authorization"], "Token k-deepgram")
+        self.assertEqual(headers["Content-Type"], "audio/ogg")
+        self.assertEqual(query["model"], "nova-3")
+        self.assertIn("commit", query.getall("keyterm"))
+        self.assertEqual(body, b"OggS-data")
+
+    async def test_elevenlabs_request(self):
+        await self.make(["elevenlabs"]).transcribe(self.path)
+        _, _, headers, _, form = self.seen[0]
+        self.assertEqual(headers["xi-api-key"], "k-elevenlabs")
+        self.assertEqual(form["model_id"], "scribe_v2")
+        self.assertEqual(form["file"], b"OggS-data")
+
+    async def test_assemblyai_uploads_then_waits(self):
+        with mock.patch("shepherd.transcription.asyncio.sleep", AsyncMock()):
+            await self.make(["assemblyai"]).transcribe(self.path)
+        names = [s[0] for s in self.seen]
+        self.assertEqual(names, ["aai-upload", "aai-job", "aai-poll", "aai-poll"])
+        self.assertEqual(self.seen[0][2]["Authorization"], "k-assemblyai")
+        self.assertEqual(self.seen[1][4]["audio_url"], "https://cdn/x")
+
+    async def test_gemini_request(self):
+        await self.make(["gemini"]).transcribe(self.path)
+        _, path, headers, _, body = self.seen[0]
+        self.assertEqual(path, "/gm/models/gemini-2.5-flash:generateContent")
+        self.assertEqual(headers["x-goog-api-key"], "k-gemini")
+        audio = body["contents"][0]["parts"][1]["inline_data"]
+        self.assertEqual(audio["mime_type"], "audio/ogg")
+
+    async def test_order_and_fallback(self):
+        self.fail = {"deepgram"}
+        result = await self.make(["deepgram", "groq", "local"]).transcribe(self.path)
+        self.assertEqual(result.engine, "groq")
+        self.fail = {"deepgram", "groq"}
+        self.assertEqual((await self.make(["deepgram", "groq", "local"]).transcribe(self.path)).engine, "local:tiny")
+
+    async def test_providers_without_a_key_are_skipped(self):
+        t = self.make(["openai", "deepgram", "groq", "local"], keys={"groq": "k"})
+        self.assertEqual(t.active_providers(), ["groq", "local"])
+        self.assertEqual((await t.transcribe(self.path)).engine, "groq")
+        self.assertEqual([s[0] for s in self.seen], ["groq"])
+
+    async def test_without_local_nothing_works_is_an_error(self):
+        self.fail = {"groq"}
+        with self.assertRaises(TranscriptionError):
+            await self.make(["groq"]).transcribe(self.path)
+
+
 class TestTranscriber(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         import tempfile
@@ -44,7 +167,8 @@ class TestTranscriber(unittest.IsolatedAsyncioTestCase):
         await self.server.close()
 
     def make(self, key):
-        return Transcriber(api_key=key, base_url=str(self.server.make_url("/v1")), local_models=["big", "tiny"])
+        return Transcriber(api_key=key, base_url=str(self.server.make_url("/v1")), local_models=["big", "tiny"],
+                           keys={}, providers=["openai", "local"])
 
     async def test_openai_request(self):
         self.assertEqual(await self.t.transcribe(self.path), Transcript("hola", "openai"))
@@ -73,7 +197,7 @@ class TestTranscriber(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.t.transcribe(self.path)).engine, "local:big")
 
     async def test_timeout_falls_back(self):
-        with mock.patch("shepherd.transcription.STT_OPENAI_TIMEOUT_SECONDS", 0.0001):
+        with mock.patch("shepherd.transcription.STT_TIMEOUT_SECONDS", 0.0001):
             self.assertEqual((await self.t.transcribe(self.path)).engine, "local:big")
 
     async def test_no_key_never_contacts_openai(self):
@@ -83,7 +207,7 @@ class TestTranscriber(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requests, [])
 
     async def test_oversized_file_goes_local(self):
-        with mock.patch("shepherd.transcription.OPENAI_MAX_BYTES", 3):
+        with mock.patch("shepherd.transcription.MAX_UPLOAD_BYTES", 3):
             self.assertEqual((await self.t.transcribe(self.path)).engine, "local:big")
         self.assertEqual(self.requests, [])
 

@@ -126,11 +126,52 @@ SESSION_WAIT_SECONDS = float(os.environ.get("SHEPHERD_SESSION_WAIT", 20))
 # Images (and texts sent right after them) are grouped until this many quiet seconds pass
 IMAGE_WAIT_SECONDS = float(os.environ.get("SHEPHERD_IMAGE_WAIT", 5))
 
-# Voice notes: OpenAI is used when a key is set, the local models (in order) otherwise
+# Voice notes: the providers with a key, in order, then the local models
 OPENAI_API_KEY = (os.environ.get("SHEPHERD_OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
 OPENAI_BASE_URL = os.environ.get("SHEPHERD_OPENAI_BASE_URL", "https://api.openai.com/v1")
 STT_OPENAI_MODEL = os.environ.get("SHEPHERD_STT_OPENAI_MODEL", "whisper-1")
 STT_OPENAI_TIMEOUT_SECONDS = float(os.environ.get("SHEPHERD_STT_OPENAI_TIMEOUT", 60))
+
+# Other voice providers. Each one is used when its key is set; SHEPHERD_STT_PROVIDERS sets
+# the order (e.g. "groq,openai,local"). "local" is always tried last unless left out on purpose.
+STT_PROVIDER_ORDER = ["openai", "groq", "mistral", "deepgram", "elevenlabs", "assemblyai", "gemini"]
+_STT_KEY_NAMES = {
+    "openai": [],  # OPENAI_API_KEY above
+    "groq": ["SHEPHERD_GROQ_API_KEY", "GROQ_API_KEY"],
+    "mistral": ["SHEPHERD_MISTRAL_API_KEY", "MISTRAL_API_KEY"],
+    "deepgram": ["SHEPHERD_DEEPGRAM_API_KEY", "DEEPGRAM_API_KEY"],
+    "elevenlabs": ["SHEPHERD_ELEVENLABS_API_KEY", "ELEVENLABS_API_KEY"],
+    "assemblyai": ["SHEPHERD_ASSEMBLYAI_API_KEY", "ASSEMBLYAI_API_KEY"],
+    "gemini": ["SHEPHERD_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"],
+}
+STT_DEFAULT_MODELS = {
+    "openai": "whisper-1",
+    "groq": "whisper-large-v3-turbo",
+    "mistral": "voxtral-mini-latest",
+    "deepgram": "nova-3",
+    "elevenlabs": "scribe_v2",
+    "assemblyai": "",  # the account's default model
+    "gemini": "gemini-2.5-flash",
+}
+
+
+def stt_key(provider: str) -> str:
+    if provider == "openai":
+        return OPENAI_API_KEY
+    return next((os.environ[n].strip() for n in _STT_KEY_NAMES.get(provider, []) if os.environ.get(n, "").strip()), "")
+
+
+def stt_model(provider: str) -> str:
+    if provider == "openai":
+        return STT_OPENAI_MODEL
+    return os.environ.get(f"SHEPHERD_STT_{provider.upper()}_MODEL", STT_DEFAULT_MODELS.get(provider, "")).strip()
+
+
+STT_PROVIDERS = [
+    p.strip().lower() for p in os.environ.get("SHEPHERD_STT_PROVIDERS", "").split(",") if p.strip()
+] or [*STT_PROVIDER_ORDER, "local"]
+STT_TIMEOUT_SECONDS = float(os.environ.get("SHEPHERD_STT_TIMEOUT", os.environ.get("SHEPHERD_STT_OPENAI_TIMEOUT", 60)))
+
 STT_LOCAL_MODELS = [
     m.strip() for m in os.environ.get("SHEPHERD_STT_LOCAL_MODELS", "large-v3-turbo,small").split(",") if m.strip()
 ]

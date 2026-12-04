@@ -14,7 +14,7 @@ herdr-whatsapp/
 │   ├── utils.py              # SHA-256 deduplication hashing & smart markdown chunking
 │   ├── wa_format.py          # Markdown from agents to WhatsApp formatting
 │   ├── images.py             # Incoming images and their grouping
-│   ├── transcription.py      # Voice notes: OpenAI Whisper with local fallback
+│   ├── transcription.py      # Voice notes: OpenAI, Groq, Mistral, Deepgram, ElevenLabs, AssemblyAI, Gemini, local
 │   ├── transcribe_worker.py  # Local faster-whisper process
 │   ├── registry.py           # Atomic JSON registry persistence
 │   ├── coordinator.py        # Core ShepherdCoordinator orchestration
@@ -26,7 +26,7 @@ herdr-whatsapp/
 │   │   └── whatsapp.py       # WhatsApp Bridge async client (aiohttp pool)
 │   └── parsers/
 │       ├── __init__.py
-│       ├── history.py        # Agy, Codex, Hermes & Claude Code transcript parsers
+│       ├── history.py        # Agy, Codex, Hermes, Claude Code, OpenCode & Pi transcript parsers
 │       └── terminal.py       # ANSI stripper, thought filter, prompt extractor & idle detector
 ├── tests/                    # Automated test suite
 │   ├── __init__.py
@@ -58,7 +58,8 @@ herdr-whatsapp/
    - Automatically provisions and maps dedicated WhatsApp group chats inside the `Shepherd` Community.
    - Agents sharing one tab (split panes) get distinct groups, tagged with the pane (`· p4`).
 2. **Persistent Fingerprinting & Resumption**:
-   - Recognizes agent sessions across restarts (`agy`, `codex resume`, `hermes`, `claude`) and reconnects to the same existing chat.
+   - Recognizes agent sessions across restarts and reconnects to the same existing chat.
+   - Works with every agent Herdr detects. Replies come from the session log for Claude Code, Codex, Agy (Antigravity CLI), Hermes, OpenCode and Pi. Other agents (Gemini, Copilot, Cursor, Kimi, Qwen, Grok, Amp...) are read from their screen when Herdr reports the turn finished, which is best effort.
    - Waits for a starting agent to report its session, so reopening a workspace never creates a second group.
    - Pre-seeds known messages to prevent history replay when restarting sessions.
 3. **Bi-Directional Messaging**:
@@ -99,7 +100,9 @@ herdr-whatsapp/
 
 8. **Voice notes**:
    - A WhatsApp voice note is transcribed, echoed in the group (`🎙️`) and sent to the agent as a prompt. It is never run as a Shepherd command.
-   - OpenAI (`whisper-1`) is used when a key is set. Without a key, or if OpenAI fails in any way (network, quota, timeout), the audio is transcribed locally with `faster-whisper`, using models already downloaded: `large-v3-turbo`, then `small`.
+   - Every provider with a key is tried in this order: OpenAI (`whisper-1`), Groq (`whisper-large-v3-turbo`), Mistral (`voxtral-mini-latest`), Deepgram (`nova-3`), ElevenLabs (`scribe_v2`), AssemblyAI (the account's default model) and Gemini (`gemini-2.5-flash`). If one fails in any way (network, quota, timeout), the next one is tried, and finally the audio is transcribed locally with `faster-whisper`, using models already downloaded: `large-v3-turbo`, then `small`.
+   - `SHEPHERD_STT_PROVIDERS` changes the order or limits the list, e.g. `groq,local`. Leaving `local` out means the audio never stays on this machine if the providers fail. `SHEPHERD_STT_<PROVIDER>_MODEL` changes a provider's model.
+   - The echo in the group says which engine transcribed it.
 9. **Dialogs (permissions, questions, plans)**:
    - Every choice dialog an agent shows reaches the group with its options numbered: tool permissions (Bash, edits, new files, MCP...), Claude's questions (single and multiple choice, several questions in a row, previews, the review screen), plan approval and the trust-folder prompt.
    - The full command, diff, new file or plan comes from Claude's transcript and plan file, since the screen cuts them off. A dialog that follows another one without the agent leaving "blocked" is sent too, and so is a plan approval Herdr reports as idle.
@@ -137,6 +140,15 @@ SHEPHERD_USER_LID=659...@lid               # your LID
 SHEPHERD_ALLOWED_SENDERS=                  # extra authorized senders, comma separated
 SHEPHERD_IGNORED_CWDS=~                    # folders whose agents never get a group
 SHEPHERD_OPENAI_API_KEY=                   # voice notes via OpenAI (falls back to OPENAI_API_KEY)
+SHEPHERD_GROQ_API_KEY=                     # or GROQ_API_KEY
+SHEPHERD_MISTRAL_API_KEY=                  # or MISTRAL_API_KEY
+SHEPHERD_DEEPGRAM_API_KEY=                 # or DEEPGRAM_API_KEY
+SHEPHERD_ELEVENLABS_API_KEY=               # or ELEVENLABS_API_KEY
+SHEPHERD_ASSEMBLYAI_API_KEY=               # or ASSEMBLYAI_API_KEY
+SHEPHERD_GEMINI_API_KEY=                   # or GEMINI_API_KEY / GOOGLE_API_KEY
+SHEPHERD_STT_PROVIDERS=                    # order, e.g. groq,openai,local (default: all with a key, then local)
+SHEPHERD_STT_GROQ_MODEL=                   # per provider: SHEPHERD_STT_<PROVIDER>_MODEL
+SHEPHERD_STT_TIMEOUT=60                    # seconds per provider
 SHEPHERD_SESSION_WAIT=20                   # seconds to wait for an agent's session before creating its group
 SHEPHERD_IMAGE_WAIT=5                      # quiet seconds before sending images
 SHEPHERD_STT_LANGUAGE=                     # e.g. es; empty detects the language

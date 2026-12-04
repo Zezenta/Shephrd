@@ -74,3 +74,10 @@ class TestOnboard(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestVoiceProviders(unittest.TestCase):
+    def test_onboarding_offers_the_providers_shepherd_knows(self):
+        import onboard
+        from shepherd.transcription import NAMES
+        self.assertEqual(onboard.VOICE_PROVIDERS, NAMES)
