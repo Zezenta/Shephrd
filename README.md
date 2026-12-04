@@ -12,6 +12,7 @@ herdr-whatsapp/
 │   ├── __init__.py           # Package root
 │   ├── config.py             # Centralized config (JIDs, endpoints, timeouts, env vars)
 │   ├── utils.py              # SHA-256 deduplication hashing & smart markdown chunking
+│   ├── wa_format.py          # Markdown from agents to WhatsApp formatting
 │   ├── images.py             # Incoming images and their grouping
 │   ├── transcription.py      # Voice notes: OpenAI Whisper with local fallback
 │   ├── transcribe_worker.py  # Local faster-whisper process
@@ -64,6 +65,7 @@ herdr-whatsapp/
    - **Phone → Herdr**: Routes messages directly to agent panes via `herdr agent prompt`.
    - **Herdr → Phone**: Senders, responses, approval dialogs (`blocked`), and desktop prompts (`[PROMPT]`).
 4. **Smart Markdown Chunker & Outbound Rate Limiter**:
+   - Agent replies are converted from Markdown to WhatsApp formatting (`**bold**` → `*bold*`, headings, links, tables as aligned blocks); code is left untouched.
    - Breaks long messages (>3800 chars) along paragraph and code fence boundaries without breaking syntax.
    - Sequential lock and rate limiter (minimum 350ms spacing + exponential backoff) to eliminate flood bans.
    - Only retries sends that surely did not reach the bridge, so a slow bridge never causes duplicates.

@@ -11,6 +11,7 @@ import signal
 
 from shepherd.config import LOG_FILE
 from shepherd.parsers.history import fetch_recent_history
+from shepherd.wa_format import markdown_to_whatsapp
 from shepherd.parsers.terminal import extract_latest_response
 
 logger = logging.getLogger("shepherd.commands")
@@ -90,6 +91,8 @@ class CommandHandlers:
             for msg in history:
                 role_tag = "👤 *User*" if msg.get("role") == "user" else "🤖 *Agent*"
                 content = msg.get("text", "").strip()
+                if msg.get("role") != "user":
+                    content = markdown_to_whatsapp(content)
                 if len(content) > 300:
                     content = content[:300] + "..."
                 lines.append(f"\n{role_tag}:\n{content}")

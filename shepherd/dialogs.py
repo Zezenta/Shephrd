@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass, field
 
 from shepherd.utils import norm_hash
+from shepherd.wa_format import markdown_to_whatsapp
 
 CURSOR_CHARS = "❯›▶"
 RULE_CHARS = set("─━▔")
@@ -31,12 +32,21 @@ _PREVIEW_SPLIT_RE = re.compile(r"\s{3,}[│┌└├┐┘┤]")
 _TEXT_LABEL_RE = re.compile(r"^(type something\.?|tell claude what to change|no, and tell claude.*)$", re.I)
 
 KIND_TITLES = {
-    "permission": "🔐 *[Permission]*",
-    "question": "❓ *[Question]*",
+    "permission": "🔐 *[Permiso]*",
+    "question": "❓ *[Pregunta]*",
     "plan": "📋 *[Plan]*",
-    "review": "📝 *[Review your answers]*",
-    "trust": "🛡️ *[Trust folder]*",
-    "generic": "⚠️ *[Approval Needed]*",
+    "review": "📝 *[Revisa tus respuestas]*",
+    "trust": "🛡️ *[Confiar en la carpeta]*",
+    "generic": "⚠️ *[Aprobación pendiente]*",
+}
+
+# Claude's own option labels, as shown on WhatsApp. Matching always uses the original label.
+LABELS_ES = {
+    "type something.": "Escribir otra respuesta",
+    "type something": "Escribir otra respuesta",
+    "chat about this": "Hablarlo en el chat",
+    "submit answers": "Enviar respuestas",
+    "cancel": "Cancelar",
 }
 
 YES_WORDS = {"si", "sí", "yes", "y", "ok", "okay", "dale", "claro", "acepto", "aprobar", "approve"}
@@ -63,6 +73,10 @@ class Option:
     description: str = ""
     checked: bool | None = None  # None: not a checkbox
     numbered: bool = True  # False: chosen with the arrows only
+
+    @property
+    def shown_label(self) -> str:
+        return LABELS_ES.get(self.label.lower(), self.label)
 
     @property
     def takes_text(self) -> bool:
@@ -357,10 +371,12 @@ def format_dialog(dialog: Dialog, tool_use: dict | None = None) -> str:
     position, count, question = _current_question(dialog, tool_use)
     previews = {o.get("label"): o.get("preview") for o in question.get("options") or [] if o.get("preview")}
     if dialog.kind == "question":
-        title = f"❓ *[Question{f' {position}/{count}' if position and count > 1 else ''}]*"
+        title = f"❓ *[Pregunta{f' {position}/{count}' if position and count > 1 else ''}]*"
 
     body_lines = [l for l in dialog.body.splitlines()]
     context = describe_tool_use(tool_use)
+    if dialog.kind == "plan":
+        context = markdown_to_whatsapp(context)  # the plan is Markdown
     if context and dialog.kind in ("permission", "plan"):
         # Header ("Bash command") and question from the screen, the details from the transcript
         non_empty = [l for l in body_lines if l.strip()]
@@ -377,7 +393,7 @@ def format_dialog(dialog: Dialog, tool_use: dict | None = None) -> str:
     lines = [title, text, ""]
     for o in dialog.options:
         mark = "" if o.checked is None else ("☑ " if o.checked else "☐ ")
-        lines.append(f"*{o.number}.* {mark}{o.label}")
+        lines.append(f"*{o.number}.* {mark}{o.shown_label}")
         if o.description:
             lines.append(f"      _{o.description}_")
         if previews.get(o.label):
@@ -389,15 +405,15 @@ def format_dialog(dialog: Dialog, tool_use: dict | None = None) -> str:
 
 def answer_hint(dialog: Dialog) -> str:
     if dialog.multi_select:
-        hint = "Reply with the numbers to select, e.g. `1 3`"
+        hint = "Responde con los números que elijas, p. ej. `1 3`"
     else:
-        hint = "Reply with the number"
+        hint = "Responde con el número"
     text_option = dialog.text_option()
     if dialog.amend_with_tab:
-        hint += f". To add instructions: `{text_option.number if text_option else 1} <text>`"
+        hint += f". Para añadir instrucciones: `{text_option.number if text_option else 1} <texto>`"
     elif text_option and not dialog.multi_select:
-        hint += f", or write your answer to use *{text_option.number}*"
-    return f"_{hint}. `/keys esc` cancels._"
+        hint += f", o escribe tu respuesta para usar la *{text_option.number}*"
+    return f"_{hint}. `/keys esc` cancela._"
 
 
 def _number_word(text: str) -> int | None:
@@ -411,12 +427,12 @@ def parse_answer(text: str, dialog: Dialog) -> Answer | str:
     """Answer to a dialog, or an error message to show the user."""
     t = " ".join((text or "").split())
     if not t:
-        return "Empty answer."
+        return "Respuesta vacía."
     n_opts = len(dialog.options)
 
     def check(numbers: list[int]) -> str | None:
         bad = [n for n in numbers if not dialog.option(n)]
-        return f"There is no option {bad[0]} (1-{n_opts})." if bad else None
+        return f"No hay opción {bad[0]} (1-{n_opts})." if bad else None
 
     if dialog.multi_select:
         text_option = dialog.text_option()
@@ -427,9 +443,9 @@ def parse_answer(text: str, dialog: Dialog) -> Answer | str:
             if error := check(numbers):
                 return error
             if text_option and (text_option.number in numbers) != bool(extra):
-                return f"Option {text_option.number} needs your text, after the numbers: `1 {text_option.number} <text>`."
+                return f"La opción {text_option.number} necesita tu texto, después de los números: `1 {text_option.number} <texto>`."
             if extra and not text_option:
-                return "Reply with the numbers only."
+                return "Responde solo con los números."
             return Answer(numbers, extra)
         if text_option and not re.match(r"\d", t):
             return Answer([text_option.number], t)
@@ -441,9 +457,9 @@ def parse_answer(text: str, dialog: Dialog) -> Answer | str:
             return error
         option = dialog.option(number)
         if extra and not (dialog.amend_with_tab or option.takes_text):
-            return f"Option {number} does not take text. Reply just `{number}`."
+            return f"La opción {number} no lleva texto. Responde solo `{number}`."
         if not extra and option.takes_text:
-            return f"Option {number} needs your text: `{number} <text>`."
+            return f"La opción {number} necesita tu texto: `{number} <texto>`."
         return Answer([number], extra)
 
     word = _number_word(t)
@@ -458,7 +474,7 @@ def parse_answer(text: str, dialog: Dialog) -> Answer | str:
         match = exact or (starts if len(starts) == 1 else [])
         if match:
             return Answer([match[0].number])
-        return f"\"{t}\" is ambiguous here: reply with the option number."
+        return f"\"{t}\" es ambiguo aquí: responde con el número de la opción."
 
     option = dialog.text_option()
     if option and not dialog.multi_select:
@@ -466,14 +482,14 @@ def parse_answer(text: str, dialog: Dialog) -> Answer | str:
             # "no, use b.txt" rejects with "use b.txt"
             t = re.sub(r"^no\b[\s,.:;-]*", "", t, flags=re.I) or t
         return Answer([option.number], t)
-    return "Reply with the option number."
+    return "Responde con el número de la opción."
 
 
 def answer_label(dialog: Dialog, answer: Answer) -> str:
     options = [dialog.option(n) for n in answer.choices]
     if answer.text and any(o.takes_text for o in options):
-        return ", ".join(answer.text if o.takes_text else o.label for o in options)
-    labels = ", ".join(o.label for o in options)
+        return ", ".join(answer.text if o.takes_text else o.shown_label for o in options)
+    labels = ", ".join(o.shown_label for o in options)
     return f"{labels}: {answer.text}" if answer.text else labels
 
 

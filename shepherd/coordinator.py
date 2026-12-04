@@ -52,6 +52,7 @@ from shepherd.parsers.terminal import (
 )
 from shepherd.transcription import Transcriber, TranscriptionError
 from shepherd.utils import norm_hash, chunk_markdown, append_synced_ids
+from shepherd.wa_format import markdown_to_whatsapp
 
 logger = logging.getLogger("shepherd.coordinator")
 
@@ -548,7 +549,7 @@ class ShepherdCoordinator(CommandHandlers):
                 formatted = f"[PROMPT]\n{text}"
                 should_send = not entry.get("muted") and entry.get("notification_mode") != "compact"
             else:
-                formatted = text
+                formatted = markdown_to_whatsapp(text)
                 should_send = not entry.get("muted")
 
             if should_send:
@@ -1209,8 +1210,8 @@ class ShepherdCoordinator(CommandHandlers):
             logger.info(f"Pane '{pane_id}' blocked on an unrecognized dialog; sending its screen ({group_jid})")
             await self._reply(
                 group_jid,
-                f"⚠️ *[Approval Needed]*\n\n{extract_question_dialog(screen)}\n\n"
-                f"_(Your reply is typed into the agent. Keys: `/keys enter`, `/keys esc`, `/keys down`)_"
+                f"⚠️ *[Aprobación pendiente]*\n\n{extract_question_dialog(screen)}\n\n"
+                f"_(Lo que respondas se escribe en el agente. Teclas: `/keys enter`, `/keys esc`, `/keys down`)_"
             )
 
     async def _answer_dialog(self, chat_id: str, entry: dict, pane_id: str, live_agent: dict, body: str) -> bool:
@@ -1227,8 +1228,8 @@ class ShepherdCoordinator(CommandHandlers):
                 self._dialogs[chat_id] = sig
                 await self._reply(
                     chat_id,
-                    "⚠️ *[Shepherd]* The agent is asking something else now, so your message was not used. "
-                    "Answer this:\n\n" + format_dialog(dialog, tool_use),
+                    "⚠️ *[Shepherd]* El agente ahora pregunta otra cosa, así que tu mensaje no se usó. "
+                    "Responde esto:\n\n" + format_dialog(dialog, tool_use),
                 )
                 return True
 
@@ -1241,7 +1242,7 @@ class ShepherdCoordinator(CommandHandlers):
             logger.info(f"Answering {dialog.kind} dialog in pane '{pane_id}' with {answer.choices}: {steps}")
             if not await self.herdr.run_key_steps(pane_id, steps):
                 await self.whatsapp.send_message(
-                    chat_id, f"❌ *[Shepherd]* Could not send the answer to pane `{pane_id}`. Try again or use `/keys`."
+                    chat_id, f"❌ *[Shepherd]* No se pudo enviar la respuesta al panel `{pane_id}`. Reinténtalo o usa `/keys`."
                 )
                 return True
 
@@ -1253,7 +1254,7 @@ class ShepherdCoordinator(CommandHandlers):
             entry["turn_started_at"] = time.time()
             entry["last_typing_sent"] = time.time()
             self.registry.save()
-            await self.whatsapp.send_message(chat_id, f"✅ *[Shepherd]* Answered: *{answer_label(dialog, answer)}*")
+            await self.whatsapp.send_message(chat_id, f"✅ *[Shepherd]* Respondido: *{answer_label(dialog, answer)}*")
             self._spawn(self.whatsapp.send_typing(chat_id, "composing"))
 
             # A dialog still showing the same choices did not take the answer
