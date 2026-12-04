@@ -129,8 +129,16 @@ class TestTelegramClient(unittest.IsolatedAsyncioTestCase):
     async def test_refused_message_is_not_sent_and_unreachable_is_not_sent(self):
         self.fake.replies["sendMessage"] = [{"ok": False, "error_code": 400, "description": "message thread not found"}]
         self.assertIs(await self.client.send_message("tg:-1001:7", "x"), SendStatus.NOT_SENT)
-        await self.server.close()
-        self.assertIs(await self.client.send_message("tg:-1001:7", "x"), SendStatus.NOT_SENT)
+        # Nothing listening: the connection is refused, so the message surely did not leave
+        import socket
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        offline = TelegramClient(TOKEN, GROUP, api_url=f"http://127.0.0.1:{port}", min_send_interval=0)
+        try:
+            self.assertIs(await offline.send_message("tg:-1001:7", "x"), SendStatus.NOT_SENT)
+        finally:
+            await offline.close()
 
     async def test_topic_per_agent_and_typing(self):
         res = await self.client.create_community_group("📁 api (Claude)", ["ignored"], "ignored")
