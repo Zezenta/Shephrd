@@ -65,6 +65,8 @@ DISCORD_API_URL = os.environ.get("SHEPHERD_DISCORD_API_URL", "https://discord.co
 
 # Files received on Telegram or Discord (voice notes, images), readable by this user only
 MEDIA_DIR = os.path.expanduser(os.environ.get("SHEPHERD_MEDIA_DIR", "~/.cache/shepherd/media"))
+# Received voice notes and images are deleted after this many days (0 keeps them)
+MEDIA_RETENTION_DAYS = float(os.environ.get("SHEPHERD_MEDIA_RETENTION_DAYS", 7))
 
 # Prefixes of sender and chat ids outside WhatsApp
 PLATFORM_ID_PREFIXES = ("tg:", "dc:")
@@ -96,14 +98,25 @@ ALLOWED_SENDER_IDS = {
     if bare_whatsapp_id(v)
 }
 
+# Commands turned off on this machine, e.g. "sh" so no shell command can be run from the chat.
+# Their aliases (run, exec) are turned off with them.
+DISABLED_COMMANDS = {
+    c.strip().lower().lstrip("/") for c in os.environ.get("SHEPHERD_DISABLED_COMMANDS", "").split(",") if c.strip()
+}
+
 # A URL, or unix:/path/to/bridge.sock when other users share the machine
 BRIDGE_BASE_URL = os.environ.get("WHATSAPP_BRIDGE_URL", "http://127.0.0.1:3100")
 HERDR_SOCK_PATH = os.path.expanduser(os.environ.get("HERDR_SOCK_PATH", "~/.config/herdr/herdr.sock"))
 CLAUDE_PROJECTS_DIR = os.path.join(
     os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")), "projects"
 )
+# Shepherd's own data: WhatsApp session, sockets, received media, the registry
+DATA_DIR = os.path.expanduser(os.environ.get("SHEPHERD_DATA_DIR", "~/.local/share/shepherd"))
+DEFAULT_REGISTRY_FILE = os.path.join(DATA_DIR, "registry.json")
+# Where the registry was kept before: inside the code folder
+LEGACY_REGISTRY_FILE = os.path.join(PROJECT_ROOT, "shepherd_registry.json")
 REGISTRY_FILE = os.path.expanduser(
-    os.environ.get("SHEPHERD_REGISTRY_FILE", os.path.join(PROJECT_ROOT, "shepherd_registry.json"))
+    os.environ.get("SHEPHERD_REGISTRY_FILE", DEFAULT_REGISTRY_FILE)
 )
 
 # Agents started in these directories never get a WhatsApp group (default: your home folder)
@@ -253,3 +266,26 @@ def config_problems() -> list[str]:
     else:
         problems.append(f"SHEPHERD_PLATFORM={CHAT_PLATFORM!r} is not whatsapp, telegram or discord")
     return problems
+
+
+def media_dirs() -> list[str]:
+    """Folders holding media Shepherd received: its own and the bridge's caches."""
+    cache = os.path.join(DATA_DIR, "cache")
+    return [MEDIA_DIR, *(os.path.join(cache, sub) for sub in ("images", "documents", "audio"))]
+
+
+def migrate_legacy_registry() -> str | None:
+    """Moves the registry out of the code folder, where older versions kept it.
+
+    Only when the default location is in use and still empty. Returns the new path if moved.
+    """
+    if os.environ.get("SHEPHERD_REGISTRY_FILE") or REGISTRY_FILE != DEFAULT_REGISTRY_FILE:
+        return None
+    if os.path.exists(REGISTRY_FILE) or not os.path.isfile(LEGACY_REGISTRY_FILE):
+        return None
+    import shutil
+
+    os.makedirs(os.path.dirname(REGISTRY_FILE), mode=0o700, exist_ok=True)
+    shutil.move(LEGACY_REGISTRY_FILE, REGISTRY_FILE)
+    os.chmod(REGISTRY_FILE, 0o600)
+    return REGISTRY_FILE

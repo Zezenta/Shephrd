@@ -4,6 +4,7 @@ Shepherd onboarding: sets up the WhatsApp bridge, the community and both service
 
     ./onboard.py --check    only reports what is missing; changes nothing
     ./onboard.py            interactive setup (run it in a real terminal: it shows a QR)
+    ./onboard.py --uninstall  stops and removes Shepherd
 
 It can be run again at any time: finished steps are kept. Standard library only.
 """
@@ -321,6 +322,9 @@ def ask_voice(env: dict[str, str]) -> dict[str, str]:
             key = getpass.getpass(f"  {VOICE_PROVIDERS[provider]} API key (hidden): ").strip()
             if key:
                 updates[f"SHEPHERD_{provider.upper()}_API_KEY"] = key
+    if "SHEPHERD_DISABLED_COMMANDS" not in env:
+        allow = confirm("  Allow /sh, to run shell commands from the chat? (your agents can run commands anyway)", True)
+        updates["SHEPHERD_DISABLED_COMMANDS"] = "" if allow else "sh"
     return updates
 
 
@@ -566,9 +570,9 @@ def write_bridge_env(env: dict[str, str]) -> None:
         "WHATSAPP_DM_POLICY": "allowlist",
         "WHATSAPP_REPLY_PREFIX": "",
         "WHATSAPP_DEVICE_NAME": "Shepherd " + re.sub(r"[^\w.-]", "", socket.gethostname().split(".")[0]),
-        "HERMES_IMAGE_CACHE_DIR": str(cache / "images"),
-        "HERMES_DOCUMENT_CACHE_DIR": str(cache / "documents"),
-        "HERMES_AUDIO_CACHE_DIR": str(cache / "audio"),
+        "SHEPHERD_IMAGE_CACHE_DIR": str(cache / "images"),
+        "SHEPHERD_DOCUMENT_CACHE_DIR": str(cache / "documents"),
+        "SHEPHERD_AUDIO_CACHE_DIR": str(cache / "audio"),
     })
 
 
@@ -729,12 +733,75 @@ def setup(platform: str | None = None) -> None:
     )
 
 
+def uninstall_plan() -> tuple[list[str], list[Path]]:
+    """Services this script installed, and the files and folders with Shepherd's data."""
+    units = [name for name in (SHEPHERD_UNIT, BRIDGE_UNIT) if unit_is_ours(name)]
+    data = [ENV_FILE, BRIDGE_ENV_FILE, CONFIG_DIR / "shepherd_webhook.token",
+            *sorted(CONFIG_DIR.glob("shepherd.log*")), DATA_DIR, HOME / ".cache" / "shepherd"]
+    return units, [p for p in data if p.exists() or p.is_symlink()]
+
+
+def remove_path(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def uninstall() -> None:
+    """Stops and removes the services; with confirmation, the settings and data too."""
+    units, data = uninstall_plan()
+    foreign = foreign_units()
+    print("\nUninstall Shepherd")
+    for name in units:
+        print(f"  • service {name}")
+    for name in foreign:
+        print(f"  ⚠️  {name} was not created by this script: it is left alone")
+    if not units and not data:
+        print("  Nothing to remove.")
+        return
+    if units and not confirm("\nStop and remove the services?", True):
+        raise SetupError("Nothing was changed.")
+    for name in units:
+        run_quiet("systemctl", "--user", "disable", "--now", name)
+        (UNIT_DIR / name).unlink(missing_ok=True)
+        print(f"  ✅ Removed {name}")
+    if units:
+        run_quiet("systemctl", "--user", "daemon-reload")
+
+    if data:
+        print("\nShepherd's settings and data (API keys, bot tokens, WhatsApp session, registry, logs, media):")
+        for path in data:
+            note = "  ← the code you are running" if path == DATA_DIR and DATA_DIR in ROOT.parents else ""
+            print(f"  • {path}{note}")
+        if confirm("Delete them too?", False):
+            for path in data:
+                remove_path(path)
+            print("  ✅ Deleted")
+        else:
+            print("  Kept. Running ./onboard.py again sets Shepherd up with them.")
+
+    print(
+        "\nNot touched, do it by hand if you want:\n"
+        "  • WhatsApp: remove the linked device on the bot's phone, and delete the community and its groups.\n"
+        "  • Telegram: delete the group or its topics; /deletebot in @BotFather.\n"
+        "  • Discord: delete the category and its channels, and remove the bot from the server.\n"
+        "  • Herdr's agent integrations (herdr integration uninstall <name>)."
+    )
+    if DATA_DIR not in ROOT.parents:
+        print(f"  • This folder: {ROOT}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Set up Shepherd on this machine.")
     parser.add_argument("--check", action="store_true", help="only check; change nothing")
     parser.add_argument("--platform", choices=list(PLATFORMS), help="where the agents' chats live")
+    parser.add_argument("--uninstall", action="store_true", help="stop and remove Shepherd from this machine")
     args = parser.parse_args()
     try:
+        if args.uninstall:
+            uninstall()
+            return 0
         if args.check:
             return 0 if check(args.platform) else 1
         setup(args.platform)

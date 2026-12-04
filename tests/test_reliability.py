@@ -288,6 +288,19 @@ class TestCommands(_Case):
             self.assertGreater(len(self.sent), before, name)
         self.coord.herdr.prompt_agent.assert_not_called()
 
+    async def test_disabled_command_and_its_aliases_never_run(self):
+        import shepherd.config
+        self.coord.herdr.prompt_agent = AsyncMock()
+        with mock.patch.object(shepherd.config, "DISABLED_COMMANDS", {"sh"}), \
+                mock.patch("asyncio.create_subprocess_shell") as shell:
+            for body in ("/sh touch x", "/run touch x", "!exec touch x"):
+                await self.coord.handle_message(self.wa(body))
+                self.assertIn("turned off", self.sent[-1])
+            await self.coord.handle_message(self.wa("/help"))
+            self.assertIn("Turned off on this machine: `/exec`, `/run`, `/sh`", self.sent[-1])
+        shell.assert_not_called()
+        self.coord.herdr.prompt_agent.assert_not_called()
+
     async def test_keys_are_sent_separately_and_failure_is_reported(self):
         self.coord.herdr.send_keys_agent = AsyncMock(return_value=True)
         await self.coord.handle_message(self.wa("/keys C-c Enter"))
@@ -331,6 +344,7 @@ class TestWebhookToken(unittest.TestCase):
 class TestWebhookEndpoint(_Case):
     async def asyncSetUp(self):
         with mock.patch("shepherd.config.LOG_FILE", os.path.join(self.tmp, "daemon.log")), \
+                mock.patch("shepherd.config.LEGACY_REGISTRY_FILE", os.path.join(self.tmp, "none.json")), \
                 mock.patch("shepherd.coordinator.ShepherdCoordinator", return_value=self.coord):
             import importlib
             import shepherd_daemon
@@ -361,7 +375,7 @@ class TestWebhookEndpoint(_Case):
         await self.coord.drain(timeout=5)
         self.assertIn("fin", self.sent[-1])
 
-    async def test_unknown_group_is_left_to_hermes(self):
+    async def test_unknown_group_is_left_to_the_bridge(self):
         resp = await self.client.post("/webhook?token=secret", json={**self.wa("x"), "chatId": "other@g.us"})
         self.assertEqual(await resp.json(), {"handled": False})
 

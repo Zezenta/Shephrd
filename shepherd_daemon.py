@@ -25,7 +25,10 @@ from shepherd.config import (
     LOG_LEVEL,
     LOG_FILE,
 )
-from shepherd.utils import check_private_folder
+import shepherd.config
+from shepherd import __version__
+from shepherd.config import MEDIA_RETENTION_DAYS, media_dirs, migrate_legacy_registry
+from shepherd.utils import check_private_folder, prune_old_files
 from shepherd.coordinator import ShepherdCoordinator
 
 # Configure root logger with stream and rotating file handlers
@@ -57,7 +60,9 @@ except Exception as e:
 
 logger = logging.getLogger("shepherd")
 
-coordinator = ShepherdCoordinator()
+if moved := migrate_legacy_registry():
+    logger.info(f"Moved the registry out of the code folder, to {moved}")
+coordinator = ShepherdCoordinator(registry_file=shepherd.config.REGISTRY_FILE)
 
 
 async def webhook_handler(request: web.Request) -> web.Response:
@@ -67,7 +72,7 @@ async def webhook_handler(request: web.Request) -> web.Response:
         return web.json_response({"handled": False, "error": "unauthorized"}, status=403)
     try:
         data = await request.json()
-        # Answer right away: the bridge waits only 4s before giving the message to Hermes too
+        # Answer right away: the bridge waits only 4s for an answer before moving on
         handled = coordinator.accept_message(data)
         return web.json_response({"handled": handled})
     except Exception as e:
@@ -101,6 +106,21 @@ async def background_sync_loop(stop: asyncio.Event):
             pass
 
 
+MEDIA_PRUNE_INTERVAL_SECONDS = 6 * 3600
+
+
+async def media_prune_loop(stop: asyncio.Event):
+    """Deletes received voice notes and images once they are older than the retention period."""
+    while MEDIA_RETENTION_DAYS > 0 and not stop.is_set():
+        removed = await asyncio.to_thread(prune_old_files, media_dirs(), MEDIA_RETENTION_DAYS * 86400)
+        if removed:
+            logger.info(f"Deleted {removed} received media file(s) older than {MEDIA_RETENTION_DAYS:g} days.")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=MEDIA_PRUNE_INTERVAL_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def init_app():
     app = web.Application()
     app.router.add_post("/webhook", webhook_handler)
@@ -111,7 +131,7 @@ async def init_app():
 
 
 async def main():
-    logger.info("Starting Shepherd Coordinator...")
+    logger.info(f"Starting Shepherd {__version__} ({PLATFORM_NAME})...")
     if WEBHOOK_SOCKET:
         check_private_folder(os.path.dirname(WEBHOOK_SOCKET))
     stop = asyncio.Event()
@@ -142,7 +162,9 @@ async def main():
 
     try:
         sync_task = asyncio.create_task(background_sync_loop(stop))
+        prune_task = asyncio.create_task(media_prune_loop(stop))
         await stop.wait()
+        prune_task.cancel()
         logger.info("Shutting down Shepherd daemon...")
         # Let the current tick finish so a delivered message is always recorded as sent
         await asyncio.wait([sync_task], timeout=20)

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Hermes Agent WhatsApp Bridge
+ * Shepherd WhatsApp Bridge (based on the Hermes Agent bridge, MIT)
  *
  * Standalone Node.js process that connects to WhatsApp via Baileys
- * and exposes HTTP endpoints for the Python gateway adapter.
+ * and exposes HTTP endpoints for Shepherd.
  *
- * Endpoints (matches gateway/platforms/whatsapp.py expectations):
+ * Endpoints:
  *   GET  /messages       - Long-poll for new incoming messages
  *   POST /send           - Send a message { chatId, message, replyTo? }
  *   POST /edit           - Edit a sent message { chatId, messageId, message }
@@ -16,7 +16,7 @@
  *   GET  /health         - Health check
  *
  * Usage:
- *   node bridge.js --port 3000 --session ~/.hermes/whatsapp/session
+ *   node bridge.js --socket ~/.local/share/shepherd/run/bridge.sock --session ~/.local/share/shepherd/whatsapp-session --mode bot
  */
 
 import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestWaWebVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser } from '@whiskeysockets/baileys';
@@ -89,22 +89,19 @@ const SEND_READ_RECEIPTS =
 const PORT = parseInt(getArg('port', '3000'), 10);
 // Unix socket to listen on instead of a port, so other local users cannot connect.
 const SOCKET_PATH = getArg('socket', '');
-const SESSION_DIR = getArg('session', path.join(process.env.HOME || '~', '.hermes', 'whatsapp', 'session'));
-// Cache directories: the Python gateway passes the profile-aware paths via
-// env (HERMES_HOME-aware, new cache/ layout).  Fall back to the legacy
-// hardcoded locations for bridges launched outside the gateway.
-const IMAGE_CACHE_DIR = process.env.HERMES_IMAGE_CACHE_DIR
-  || path.join(process.env.HOME || '~', '.hermes', 'image_cache');
-const DOCUMENT_CACHE_DIR = process.env.HERMES_DOCUMENT_CACHE_DIR
-  || path.join(process.env.HOME || '~', '.hermes', 'document_cache');
-const AUDIO_CACHE_DIR = process.env.HERMES_AUDIO_CACHE_DIR
-  || path.join(process.env.HOME || '~', '.hermes', 'audio_cache');
+const SHEPHERD_DATA_DIR = path.join(process.env.HOME || '~', '.local', 'share', 'shepherd');
+const SESSION_DIR = getArg('session', path.join(SHEPHERD_DATA_DIR, 'whatsapp-session'));
+// Where received media is stored. The HERMES_* names are still read, for setups made
+// before the bridge was renamed.
+const IMAGE_CACHE_DIR = process.env.SHEPHERD_IMAGE_CACHE_DIR || process.env.HERMES_IMAGE_CACHE_DIR
+  || path.join(SHEPHERD_DATA_DIR, 'cache', 'images');
+const DOCUMENT_CACHE_DIR = process.env.SHEPHERD_DOCUMENT_CACHE_DIR || process.env.HERMES_DOCUMENT_CACHE_DIR
+  || path.join(SHEPHERD_DATA_DIR, 'cache', 'documents');
+const AUDIO_CACHE_DIR = process.env.SHEPHERD_AUDIO_CACHE_DIR || process.env.HERMES_AUDIO_CACHE_DIR
+  || path.join(SHEPHERD_DATA_DIR, 'cache', 'audio');
 
-// Self-hash of this script file.  Reported in /health so the Python gateway
-// can detect a running bridge that predates the current bridge.js and
-// restart it instead of silently reusing stale code (stale-bridge trap:
-// `hermes update` updates bridge.js on disk but a long-lived bridge process
-// keeps serving the old behavior forever).
+// Self-hash of this script file, reported in /health: tells whether a running bridge
+// predates the bridge.js on disk (after an update) and needs a restart.
 let SCRIPT_HASH = '';
 try {
   SCRIPT_HASH = createHash('sha256')
@@ -117,7 +114,7 @@ const PAIR_JSON = args.includes('--pair-json');
 const WHATSAPP_MODE = getArg('mode', process.env.WHATSAPP_MODE || 'self-chat'); // "bot" or "self-chat"
 const WHATSAPP_DM_POLICY = String(process.env.WHATSAPP_DM_POLICY || 'open').trim().toLowerCase();
 const ALLOWED_USERS = parseAllowedUsers(process.env.WHATSAPP_ALLOWED_USERS || '');
-const DEFAULT_REPLY_PREFIX = '⚕ *Hermes Agent*\n────────────\n';
+const DEFAULT_REPLY_PREFIX = '';
 const REPLY_PREFIX = process.env.WHATSAPP_REPLY_PREFIX === undefined
   ? DEFAULT_REPLY_PREFIX
   : process.env.WHATSAPP_REPLY_PREFIX.replace(/\\n/g, '\n');
@@ -440,7 +437,7 @@ async function startSocket() {
     auth: state,
     logger,
     printQRInTerminal: false,
-    browser: [process.env.WHATSAPP_DEVICE_NAME || 'Hermes Agent', 'Chrome', '120.0'],
+    browser: [process.env.WHATSAPP_DEVICE_NAME || 'Shepherd', 'Chrome', '120.0'],
     syncFullHistory: false,
     markOnlineOnConnect: false,
     // Required for Baileys 7.x: without this, incoming messages that need
@@ -970,7 +967,7 @@ app.post('/send-media', async (req, res) => {
           // as video/mp4.
           let tmpGifMp4 = null;
           try {
-            tmpGifMp4 = path.join(tmpdir(), `hermes_gif_${randomBytes(6).toString('hex')}.mp4`);
+            tmpGifMp4 = path.join(tmpdir(), `shepherd_gif_${randomBytes(6).toString('hex')}.mp4`);
             execFileSync(
               'ffmpeg',
               ['-y', '-i', filePath, '-movflags', 'faststart', '-pix_fmt', 'yuv420p', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', tmpGifMp4],
@@ -1004,7 +1001,7 @@ app.post('/send-media', async (req, res) => {
         const needsConversion = !['ogg', 'opus'].includes(ext);
         let tmpPath = null;
         if (needsConversion) {
-          tmpPath = path.join(tmpdir(), `hermes_voice_${randomBytes(6).toString('hex')}.ogg`);
+          tmpPath = path.join(tmpdir(), `shepherd_voice_${randomBytes(6).toString('hex')}.ogg`);
           try {
             execFileSync(
               'ffmpeg',

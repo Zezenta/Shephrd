@@ -16,6 +16,7 @@ from shepherd.config import (
     MAX_MESSAGE_CHUNK,
     authenticated_webhook_url,
 )
+from shepherd import __version__
 from shepherd.commands import CommandHandlers
 from shepherd.registry import ShepherdRegistry
 from shepherd.clients.herdr import HerdrClient
@@ -126,6 +127,7 @@ class ShepherdCoordinator(CommandHandlers, GroupSync, HistorySync, InboundMessag
         agents = self.registry.data.get("agents", {})
         online_count = sum(1 for a in agents.values() if a.get("status") == "online")
         return {
+            "version": __version__,
             "status": "healthy" if self.bridge_connected and self.herdr_connected else "degraded",
             "bridge_connected": self.bridge_connected,
             "herdr_connected": self.herdr_connected,

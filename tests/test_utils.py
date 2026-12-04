@@ -1,3 +1,4 @@
+import os
 import unittest
 from shepherd.utils import norm_hash, chunk_markdown, append_synced_ids
 
@@ -48,3 +49,37 @@ class TestUtils(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStateAndMedia(unittest.TestCase):
+    def test_old_media_is_deleted_and_the_rest_kept(self):
+        import tempfile
+        import time
+        from shepherd.utils import prune_old_files
+        with tempfile.TemporaryDirectory() as d:
+            old, new, sub = (os.path.join(d, n) for n in ("old.ogg", "new.jpg", "sub"))
+            for path in (old, new):
+                open(path, "w").close()
+            os.mkdir(sub)
+            past = time.time() - 8 * 86400
+            os.utime(old, (past, past))
+            os.utime(sub, (past, past))
+            self.assertEqual(prune_old_files([d, os.path.join(d, "missing")], 7 * 86400), 1)
+            self.assertEqual(sorted(os.listdir(d)), ["new.jpg", "sub"])
+
+    def test_registry_moves_out_of_the_code_folder_once(self):
+        import tempfile
+        from unittest import mock
+        import shepherd.config as config
+        with tempfile.TemporaryDirectory() as d:
+            legacy, new = os.path.join(d, "shepherd_registry.json"), os.path.join(d, "data", "registry.json")
+            with open(legacy, "w") as f:
+                f.write("{}")
+            with mock.patch.multiple(config, LEGACY_REGISTRY_FILE=legacy, REGISTRY_FILE=new, DEFAULT_REGISTRY_FILE=new), \
+                    mock.patch.dict(os.environ, {"SHEPHERD_REGISTRY_FILE": ""}):
+                self.assertEqual(config.migrate_legacy_registry(), new)
+                self.assertFalse(os.path.exists(legacy))
+                self.assertEqual(oct(os.stat(new).st_mode & 0o777), "0o600")
+                with open(legacy, "w") as f:
+                    f.write("{}")
+                self.assertIsNone(config.migrate_legacy_registry())  # the new one is never replaced

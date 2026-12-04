@@ -100,3 +100,24 @@ def check_private_folder(path: str) -> None:
     info = os.lstat(path)
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
         raise RuntimeError(f"{path} must be a directory owned by this user with mode 0700")
+
+
+def prune_old_files(folders: list[str], max_age_seconds: float, now: float | None = None) -> int:
+    """Deletes regular files older than max_age_seconds directly inside the folders. Returns how many."""
+    import time
+
+    now = time.time() if now is None else now
+    removed = 0
+    for folder in folders:
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for item in entries:
+            try:
+                if item.is_file(follow_symlinks=False) and now - item.stat(follow_symlinks=False).st_mtime > max_age_seconds:
+                    os.unlink(item.path)
+                    removed += 1
+            except OSError:
+                pass
+    return removed

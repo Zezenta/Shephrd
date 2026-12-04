@@ -29,14 +29,32 @@ def command(*names: str):
     return register
 
 
+def disabled_methods() -> set[str]:
+    """Handlers turned off with SHEPHERD_DISABLED_COMMANDS (a command and all its aliases)."""
+    from shepherd import config
+
+    return {COMMAND_METHODS[c] for c in config.DISABLED_COMMANDS if c in COMMAND_METHODS}
+
+
+def disabled_names() -> list[str]:
+    methods = disabled_methods()
+    return sorted(name for name, method in COMMAND_METHODS.items() if method in methods)
+
+
 class CommandHandlers:
     """Handlers for every command Shepherd runs itself.
 
-    Expects the host class to provide `herdr`, `whatsapp`, `registry`, `_spawn`,
+    Expects the host class to provide `herdr`, `chat`, `registry`, `_spawn`,
     `_reply` and `get_metrics`.
     """
 
     async def run_command(self, cmd: str, chat_id: str, entry: dict, args: list[str]) -> None:
+        if COMMAND_METHODS[cmd] in disabled_methods():
+            # Answered here, never passed on: the agent must not run it either
+            await self.chat.send_message(
+                chat_id, f"🚫 *[Shepherd]* `/{cmd}` is turned off on this machine (SHEPHERD_DISABLED_COMMANDS)."
+            )
+            return
         await getattr(self, COMMAND_METHODS[cmd])(chat_id, entry, cmd, args)
 
     @command("stop", "cancel", "interrupt", "quit", "exit")
@@ -310,6 +328,7 @@ class CommandHandlers:
         m = self.get_metrics()
         msg = (
             f"📈 *[Shepherd Metrics]*\n"
+            f"• *Version:* {m['version']}\n"
             f"• *Status:* {m['status']}\n"
             f"• *Herdr:* {'connected' if m['herdr_connected'] else 'not responding'}\n"
             f"• *Uptime:* {m['uptime_human']}\n"
@@ -451,4 +470,6 @@ class CommandHandlers:
             "and voice notes work too. `/keys esc` cancels the dialog.\n\n"
             "Any other message is sent to the agent as a prompt."
         )
+        if off := disabled_names():
+            msg += "\n\n🚫 Turned off on this machine: " + ", ".join(f"`/{n}`" for n in off)
         await self.chat.send_message(chat_id, msg)

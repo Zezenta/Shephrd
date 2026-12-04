@@ -1,5 +1,5 @@
 """
-Shepherd: Herdr-to-WhatsApp Community Multi-Agent Coordinator Package
+Shepherd: run the AI coding agents in Herdr from WhatsApp, Telegram or Discord.
 """
 
-__version__ = "1.0.0"
+__version__ = "0.1.0"

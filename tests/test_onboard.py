@@ -126,3 +126,44 @@ class TestChatPlatforms(unittest.TestCase):
         })
         # The /shepherd message is confirmed so Shepherd does not read it later
         self.assertEqual(calls[-1], ("getUpdates", {"offset": 4, "timeout": 0}))
+
+
+class TestUninstall(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.units, self.config, self.data = self.home / "units", self.home / "config", self.home / "data"
+        for folder in (self.units, self.config, self.data / "run", self.home / ".cache" / "shepherd" / "media"):
+            folder.mkdir(parents=True)
+        (self.units / onboard.SHEPHERD_UNIT).write_text(onboard.MARKER + "\n[Unit]\n")
+        (self.units / onboard.BRIDGE_UNIT).write_text("[Unit]\n")  # someone else's
+        for name in ("shepherd.env", "shepherd_webhook.token", "shepherd.log", "shepherd.log.1", "other.conf"):
+            (self.config / name).write_text("x")
+        self.patches = mock.patch.multiple(
+            onboard, UNIT_DIR=self.units, CONFIG_DIR=self.config, ENV_FILE=self.config / "shepherd.env",
+            BRIDGE_ENV_FILE=self.config / "shepherd-bridge.env", DATA_DIR=self.data, HOME=self.home,
+            ROOT=self.home / "code")
+        self.patches.start()
+        self.addCleanup(self.patches.stop)
+
+    def run_uninstall(self, *answers):
+        calls = []
+        with mock.patch.object(onboard, "run_quiet", lambda *c, **k: calls.append(c) or (1, "")), \
+                mock.patch.object(onboard, "confirm", side_effect=list(answers)), \
+                mock.patch("builtins.print"):
+            onboard.uninstall()
+        return calls
+
+    def test_removes_only_its_own_service_and_asks_before_deleting_data(self):
+        calls = self.run_uninstall(True, False)
+        self.assertIn(("systemctl", "--user", "disable", "--now", onboard.SHEPHERD_UNIT), calls)
+        self.assertFalse((self.units / onboard.SHEPHERD_UNIT).exists())
+        self.assertTrue((self.units / onboard.BRIDGE_UNIT).exists())
+        self.assertTrue((self.config / "shepherd.env").exists() and self.data.exists())
+
+    def test_deletes_settings_and_data_when_confirmed(self):
+        self.run_uninstall(True, True)
+        self.assertEqual(sorted(p.name for p in self.config.iterdir()), ["other.conf"])
+        self.assertFalse(self.data.exists())
+        self.assertFalse((self.home / ".cache" / "shepherd").exists())
