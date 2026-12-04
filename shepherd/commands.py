@@ -234,7 +234,7 @@ class CommandHandlers:
             if proc.returncode != 0:
                 await self.whatsapp.send_message(chat_id, f"⚠️ *[Git Error]*\n`{err or 'Failed to run git'}`")
             elif not out:
-                await self.whatsapp.send_message(chat_id, f"🌿 *[Git]* Working tree is clean (no uncommitted changes).")
+                await self.whatsapp.send_message(chat_id, "🌿 *[Git]* Working tree is clean (no uncommitted changes).")
             else:
                 title = "📊 *[Git Diff Summary]*" if "diff" in subcmd else "🌿 *[Git Status]*"
                 await self.whatsapp.send_message(chat_id, f"{title}\n```\n{out[:2500]}\n```")
@@ -421,33 +421,34 @@ class CommandHandlers:
     @command("help")
     async def _cmd_help(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         msg = (
-            f"ℹ️ *[Shepherd Commands]*\n\n"
-            f"• `/stop` o `/quit`: Interrumpe la acción actual del agente (Ctrl+C).\n"
-            f"• `/clear`: Limpia el estado de escritura y banderas en espera.\n"
-            f"• `/status`: Muestra el estado del agente, pane, modo y sesión.\n"
-            f"• `/mute` o `/unmute`: Silencia o activa las alertas automáticas del agente.\n"
-            f"• `/mode [compact|full]`: Configura el modo de notificaciones.\n"
-            f"• `/sh <comando>`: Ejecuta un comando de shell en el workspace con timeout.\n"
-            f"• `/history [N]`: Muestra los últimos N mensajes de la sesión.\n"
-            f"• `/git` o `/diff`: Muestra el status o diff de git en el workspace.\n"
-            f"• `/read <archivo>`: Lee las primeras líneas de un archivo del workspace.\n"
-            f"• `/cwd`: Muestra la ruta actual del workspace del agente.\n"
-            f"• `/prune [horas]`: Limpia sesiones inactivas antiguas del registro.\n"
-            f"• `/metrics`: Muestra estadísticas de uptime y mensajes.\n"
-            f"• `/logs [N]`: Muestra las últimas N líneas del log del daemon.\n"
-            f"• `/keys <tecla>` o `/ctrl <letra>`: Envía teclas de control al terminal.\n"
-            f"• `/list`: Lista todos los agentes y panes activos en Herdr.\n"
-            f"• `/ping`: Verifica conectividad con el daemon.\n"
-            f"• `/help`: Muestra este mensaje de ayuda.\n\n"
-            f"_(También sirven los prefijos `-` y `!`, como `-git` o `!read`. Sin prefijo solo se reconocen "
-            f"mensajes de una palabra, como `status`, `git` o `clear`, y `history 5` / `logs 50`.)_\n\n"
-            f"• `//comando`: envía `/comando` al agente sin que Shepherd lo intercepte (ej. `//clear` en Claude).\n\n"
-            f"🖼️ Las imágenes se agrupan unos segundos y se adjuntan al agente en un solo mensaje, junto con el texto o audio que envíes después. `/stop` y `/clear` descartan las pendientes.\n\n"
-            f"🎙️ Las notas de voz se transcriben y se envían como prompt (nunca como comando).\n\n"
-            f"🔐 Cuando el agente pide permiso, hace una pregunta o propone un plan, llega aquí con sus opciones numeradas. "
-            f"Responde con el número (`2`), con varios en selección múltiple (`1 3`), con `3 <texto>` para añadir instrucciones, "
-            f"o escribe directamente tu respuesta o lo que debe cambiar. También vale `sí` / `no` y por nota de voz. "
-            f"`/keys esc` cancela el diálogo.\n\n"
-            f"Cualquier otro mensaje se enviará directamente como prompt al agente."
+            "ℹ️ *[Shepherd Commands]*\n\n"
+            "• `/stop` or `/quit`: interrupt the agent (Ctrl+C).\n"
+            "• `/clear`: reset the typing state and waiting flags.\n"
+            "• `/status`: agent state, pane, mode and session.\n"
+            "• `/mute` or `/unmute`: silence or resume the agent's messages.\n"
+            "• `/mode [compact|full]`: notification mode.\n"
+            "• `/sh <command>`: run a shell command in the workspace, with a timeout.\n"
+            "• `/history [N]`: the last N messages of the session.\n"
+            "• `/git` or `/diff`: git status or diff of the workspace.\n"
+            "• `/read <file>`: the first lines of a file in the workspace.\n"
+            "• `/cwd`: the agent's workspace folder.\n"
+            "• `/prune [hours]`: remove old inactive sessions from the registry.\n"
+            "• `/metrics`: uptime and message counts.\n"
+            "• `/logs [N]`: the last N lines of the daemon log.\n"
+            "• `/keys <key>` or `/ctrl <letter>`: send keys to the terminal.\n"
+            "• `/list`: every agent and pane in Herdr.\n"
+            "• `/ping`: check that the daemon answers.\n"
+            "• `/help`: this message.\n\n"
+            "_(The prefixes `-` and `!` work too, as in `-git` or `!read`. Without a prefix only one-word "
+            "messages are commands, like `status`, `git` or `clear`, plus `history 5` / `logs 50`.)_\n\n"
+            "• `//command`: sends `/command` to the agent instead of Shepherd (e.g. `//clear` for Claude).\n\n"
+            "🖼️ Images are grouped for a few seconds and attached to the agent in one message, together with "
+            "the text or voice note you send next. `/stop` and `/clear` drop the pending ones.\n\n"
+            "🎙️ Voice notes are transcribed and sent as a prompt (never as a command).\n\n"
+            "🔐 When the agent asks for permission, asks a question or proposes a plan, it arrives here with "
+            "numbered options. Reply with the number (`2`), several numbers in a multiple choice (`1 3`), "
+            "`3 <text>` to add instructions, or just write your answer or what should change. `yes` / `no` "
+            "and voice notes work too. `/keys esc` cancels the dialog.\n\n"
+            "Any other message is sent to the agent as a prompt."
         )
         await self.whatsapp.send_message(chat_id, msg)

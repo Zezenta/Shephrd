@@ -35,15 +35,15 @@ class TestMarkdownToWhatsApp(unittest.TestCase):
 
 
 class TestDialogLabels(unittest.TestCase):
-    def test_claude_labels_are_shown_in_spanish(self):
-        d = Dialog("question", "¿Fruta?", [Option(1, "Mango"), Option(2, "Type something."),
-                                           Option(3, "Chat about this")], None)
+    def test_claude_labels_are_shown_as_claude_wrote_them(self):
+        d = Dialog("question", "Fruit?", [Option(1, "Mango"), Option(2, "Type something."),
+                                          Option(3, "Chat about this")], None)
         text = format_dialog(d)
-        self.assertIn("*2.* Escribir otra respuesta", text)
-        self.assertIn("*3.* Hablarlo en el chat", text)
-        self.assertEqual(answer_label(d, Answer([2], "Piña")), "Piña")
+        self.assertIn("*2.* Type something.", text)
+        self.assertIn("*3.* Chat about this", text)
+        self.assertEqual(answer_label(d, Answer([2], "Pineapple")), "Pineapple")
         self.assertEqual(answer_label(Dialog("review", "", [Option(1, "Submit answers")], None), Answer([1])),
-                         "Enviar respuestas")
+                         "Submit answers")
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ CLI_TIMEOUT_SECONDS = 10.0
 # Agents need a moment to read pasted images before the prompt is submitted
 IMAGE_PASTE_SETTLE_SECONDS = 1.0
 IMAGE_PASTE_SETTLE_PER_IMAGE = 0.25
-DEFAULT_IMAGE_TEXT = "Mira las imágenes adjuntas."
+DEFAULT_IMAGE_TEXT = "See the attached images."
 
 # Keys sent in one go are partly lost by agents' dialogs: they go one at a time
 KEY_GAP_SECONDS = 0.3
@@ -35,7 +35,7 @@ def image_prompt_text(agent_kind: str | None, images: list[str], text: str) -> s
     if agent_kind == "agy":
         return text or DEFAULT_IMAGE_TEXT  # agy does not submit attachments without text
     # Other agents do not attach several pasted images: give them the paths to open
-    return f"{text or DEFAULT_IMAGE_TEXT}\n\n" + "\n".join(["Imágenes adjuntas:", *images])
+    return f"{text or DEFAULT_IMAGE_TEXT}\n\n" + "\n".join(["Attached images:", *images])
 
 
 class HerdrClient:

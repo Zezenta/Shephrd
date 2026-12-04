@@ -79,8 +79,8 @@ class DialogFlow:
             logger.info(f"Pane '{pane_id}' blocked on an unrecognized dialog; sending its screen ({group_jid})")
             await self._reply(
                 group_jid,
-                f"⚠️ *[Aprobación pendiente]*\n\n{extract_question_dialog(screen)}\n\n"
-                f"_(Lo que respondas se escribe en el agente. Teclas: `/keys enter`, `/keys esc`, `/keys down`)_"
+                f"⚠️ *[Approval Needed]*\n\n{extract_question_dialog(screen)}\n\n"
+                f"_(Your reply is typed into the agent. Keys: `/keys enter`, `/keys esc`, `/keys down`)_"
             )
 
     async def _answer_dialog(self, chat_id: str, entry: dict, pane_id: str, live_agent: dict, body: str) -> bool:
@@ -97,8 +97,8 @@ class DialogFlow:
                 self._dialogs[chat_id] = sig
                 await self._reply(
                     chat_id,
-                    "⚠️ *[Shepherd]* El agente ahora pregunta otra cosa, así que tu mensaje no se usó. "
-                    "Responde esto:\n\n" + format_dialog(dialog, tool_use),
+                    "⚠️ *[Shepherd]* The agent is asking something else now, so your message was not used. "
+                    "Answer this:\n\n" + format_dialog(dialog, tool_use),
                 )
                 return True
 
@@ -111,7 +111,7 @@ class DialogFlow:
             logger.info(f"Answering {dialog.kind} dialog in pane '{pane_id}' with {answer.choices}: {steps}")
             if not await self.herdr.run_key_steps(pane_id, steps):
                 await self.whatsapp.send_message(
-                    chat_id, f"❌ *[Shepherd]* No se pudo enviar la respuesta al panel `{pane_id}`. Reinténtalo o usa `/keys`."
+                    chat_id, f"❌ *[Shepherd]* Could not send the answer to pane `{pane_id}`. Try again or use `/keys`."
                 )
                 return True
 
@@ -124,7 +124,7 @@ class DialogFlow:
             entry["turn_started_at"] = time.time()
             entry["last_typing_sent"] = time.time()
             self.registry.save()
-            await self.whatsapp.send_message(chat_id, f"✅ *[Shepherd]* Respondido: *{answer_label(dialog, answer)}*")
+            await self.whatsapp.send_message(chat_id, f"✅ *[Shepherd]* Answered: *{answer_label(dialog, answer)}*")
             self._spawn(self.whatsapp.send_typing(chat_id, "composing"))
 
             # A dialog still showing the same choices did not take the answer

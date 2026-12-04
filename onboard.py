@@ -63,7 +63,7 @@ def run_quiet(*cmd, timeout: int = 30) -> tuple[int, str]:
 
 def must(*cmd, **kwargs) -> None:
     if run(*cmd, **kwargs).returncode != 0:
-        raise SetupError(f"Falló: {' '.join(str(c) for c in cmd)}")
+        raise SetupError(f"Failed: {' '.join(str(c) for c in cmd)}")
 
 
 # Voice note providers Shepherd knows (shepherd/transcription.py), by the name used in the env file
@@ -79,8 +79,8 @@ def ask(question: str, default: str = "") -> str:
 
 
 def confirm(question: str, default: bool = False) -> bool:
-    answer = input(f"{question} [{'S/n' if default else 's/N'}]: ").strip().lower()
-    return default if not answer else answer in ("s", "si", "sí", "y", "yes")
+    answer = input(f"{question} [{'Y/n' if default else 'y/N'}]: ").strip().lower()
+    return default if not answer else answer in ("y", "yes", "s", "si", "sí")
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -165,7 +165,7 @@ def call(sock: Path, path: str, body: dict | None = None, timeout: float = 60) -
 def private_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     if path.is_symlink() or path.stat().st_uid != os.getuid():
-        raise SetupError(f"{path} no es una carpeta propia.")
+        raise SetupError(f"{path} is not a folder of your own.")
     path.chmod(0o700)
 
 
@@ -190,7 +190,7 @@ def wait_until(check, seconds: int, what: str):
         if result := check():
             return result
         time.sleep(1)
-    raise SetupError(f"{what} no respondió en {seconds} s.")
+    raise SetupError(f"{what} did not answer within {seconds} s.")
 
 
 # --- checks ----------------------------------------------------------------
@@ -230,80 +230,80 @@ def check() -> bool:
         print(f"  {'✅' if state else '❌' if required else '⚠️ '} {text}" + ("" if state else f" → {hint}"))
         ok = ok and (state or not required)
 
-    print("\nRequisitos:")
-    row(sys.version_info >= (3, 10), f"Python {sys.version.split()[0]}", "se necesita 3.10 o superior")
+    print("\nRequirements:")
+    row(sys.version_info >= (3, 10), f"Python {sys.version.split()[0]}", "3.10 or newer is needed")
     code, _ = run_quiet(sys.executable, "-c", "import venv, ensurepip")
-    row(code == 0, "Módulo venv", "instala python3-venv")
+    row(code == 0, "venv module", "install python3-venv")
     _, node = run_quiet("node", "--version")
     match = re.match(r"v(\d+)", node)
-    row(bool(match) and int(match[1]) >= 20, f"Node {node if match else 'no encontrado'}", "se necesita 20 o superior")
-    row(bool(shutil.which("npm")), "npm", "instala npm")
-    row(bool(shutil.which("herdr")), "Herdr", "instálalo: https://herdr.dev")
+    row(bool(match) and int(match[1]) >= 20, f"Node {node if match else 'not found'}", "20 or newer is needed")
+    row(bool(shutil.which("npm")), "npm", "install npm")
+    row(bool(shutil.which("herdr")), "Herdr", "install it: https://herdr.dev")
     code, _ = run_quiet("systemctl", "--user", "show-environment")
-    row(code == 0, "systemd de usuario", "entra con una sesión SSH normal (no con su/sudo -i)")
+    row(code == 0, "user systemd", "log in with a normal SSH session (not su/sudo -i)")
     foreign = foreign_units()
-    row(not foreign, "Sin otra instalación de Shepherd", f"ya existen y no las creó este script: {', '.join(foreign)}")
-    row(len(str(WEBHOOK_SOCKET).encode()) <= MAX_SOCKET_PATH, "Ruta de los sockets", f"demasiado larga: {RUN_DIR}")
+    row(not foreign, "No other Shepherd install", f"these exist and this script did not create them: {', '.join(foreign)}")
+    row(len(str(WEBHOOK_SOCKET).encode()) <= MAX_SOCKET_PATH, "Socket path", f"too long: {RUN_DIR}")
     unsafe = unsafe_parents(RUN_DIR)
-    row(not unsafe, "Carpetas solo tuyas", f"otros usuarios pueden escribir en: {', '.join(unsafe)}")
+    row(not unsafe, "Folders only you can write", f"other users can write to: {', '.join(unsafe)}")
 
-    print("\nRecomendado:")
-    row((CONFIG_DIR / "herdr.sock").exists(), "Herdr en ejecución", "inícialo antes de usar Shepherd", required=False)
+    print("\nRecommended:")
+    row((CONFIG_DIR / "herdr.sock").exists(), "Herdr running", "start it before using Shepherd", required=False)
     if shutil.which("herdr"):
         missing = missing_integrations()
-        row(not missing, "Integraciones de Herdr al día", f"faltan o son antiguas: {', '.join(missing)}", required=False)
+        row(not missing, "Herdr integrations up to date", f"missing or outdated: {', '.join(missing)}", required=False)
     _, linger = run_quiet("loginctl", "show-user", getpass.getuser(), "-p", "Linger", "--value")
-    row(linger == "yes", "Servicios activos sin sesión abierta (linger)", "el onboarding intentará activarlo", required=False)
+    row(linger == "yes", "Services kept running after logout (linger)", "onboarding will try to enable it", required=False)
 
     env = read_env(ENV_FILE)
-    print("\nConfiguración:")
-    row(bool(env.get("SHEPHERD_COMMUNITY_JID")), "Comunidad", "pendiente", required=False)
-    row(bool(env.get("SHEPHERD_USER_PHONE")), "Tu número", "pendiente", required=False)
-    row(bool(paired_phone()), "WhatsApp vinculado", "pendiente", required=False)
+    print("\nSetup:")
+    row(bool(env.get("SHEPHERD_COMMUNITY_JID")), "Community", "pending", required=False)
+    row(bool(env.get("SHEPHERD_USER_PHONE")), "Your number", "pending", required=False)
+    row(bool(paired_phone()), "WhatsApp linked", "pending", required=False)
     return ok
 
 
 # --- steps -----------------------------------------------------------------
 
 def ask_settings(env: dict[str, str]) -> dict[str, str]:
-    print("\n① Configuración")
+    print("\n① Setup")
     updates = {}
     if env.get("SHEPHERD_COMMUNITY_JID"):
-        print(f"  Comunidad ya configurada: {env.get('SHEPHERD_COMMUNITY_NAME') or 'sin nombre guardado'}")
+        print(f"  Community already set up: {env.get('SHEPHERD_COMMUNITY_NAME') or 'no saved name'}")
     else:
         default = env.get("SHEPHERD_COMMUNITY_NAME") or f"Shepherd {socket.gethostname().split('.')[0]}"
         name = ""
         while not name or len(name) > 100:
-            name = ask("  Nombre de la comunidad de WhatsApp (máx. 100)", default)
+            name = ask("  WhatsApp community name (max. 100)", default)
         updates["SHEPHERD_COMMUNITY_NAME"] = name
 
     phone = normalize_phone(env.get("SHEPHERD_USER_PHONE", ""))
     while True:
-        answer = normalize_phone(ask("  TU número con código de país (no el del bot)", phone))
+        answer = normalize_phone(ask("  YOUR number with country code (not the bot's)", phone))
         if answer:
             break
-        print("  Número no válido. Ejemplo: +593 99 123 4567")
+        print("  Not a valid number. Example: +1 555 123 4567")
     updates["SHEPHERD_USER_PHONE"] = f"{answer}@s.whatsapp.net"
     if answer != phone:
         updates["SHEPHERD_USER_LID"] = ""  # belonged to the previous number
 
     if not any(env.get(f"SHEPHERD_{p.upper()}_API_KEY") for p in VOICE_PROVIDERS):
         names = ", ".join(VOICE_PROVIDERS)
-        print(f"  Notas de voz: {names}. Sin ninguno se usa el modelo local (más lento).")
+        print(f"  Voice notes: {names}. Without one, the local model is used (slower).")
         while True:
-            provider = ask("  Proveedor de voz (Enter para omitir)").lower()
+            provider = ask("  Voice provider (Enter to skip)").lower()
             if not provider or provider in VOICE_PROVIDERS:
                 break
-            print(f"  Elige uno de: {names}")
+            print(f"  Choose one of: {names}")
         if provider:
-            key = getpass.getpass(f"  API key de {VOICE_PROVIDERS[provider]} (no se muestra): ").strip()
+            key = getpass.getpass(f"  {VOICE_PROVIDERS[provider]} API key (hidden): ").strip()
             if key:
                 updates[f"SHEPHERD_{provider.upper()}_API_KEY"] = key
     return updates
 
 
 def install_dependencies() -> None:
-    print("\n② Dependencias")
+    print("\n② Dependencies")
     if not VENV_PYTHON.exists():
         must(sys.executable, "-m", "venv", ROOT / ".venv")
     must(VENV_PYTHON, "-m", "pip", "install", "-q", "-r", ROOT / "requirements.txt")
@@ -312,10 +312,10 @@ def install_dependencies() -> None:
 
 def install_integrations() -> None:
     missing = missing_integrations()
-    if missing and confirm(f"\nHerdr necesita sus integraciones para saber la sesión de cada agente. ¿Instalar {', '.join(missing)}?", True):
+    if missing and confirm(f"\nHerdr needs its integrations to know each agent's session. Install {', '.join(missing)}?", True):
         for name in missing:
             if run("herdr", "integration", "install", name).returncode != 0:
-                print(f"  ⚠️  No se pudo instalar {name}; sigue sin ella.")
+                print(f"  ⚠️  Could not install {name}; going on without it.")
 
 
 def service_path() -> str:
@@ -384,22 +384,22 @@ def write_bridge_env(env: dict[str, str]) -> None:
 
 
 def pair(user_phone: str) -> None:
-    print("\n③ Vincular WhatsApp")
+    print("\n③ Link WhatsApp")
     if not paired_phone():
         private_dir(SESSION_DIR)
-        print("  En el teléfono DEL BOT: WhatsApp → Dispositivos vinculados → Vincular un dispositivo.\n")
+        print("  On the BOT's phone: WhatsApp → Linked devices → Link a device.\n")
         env = {**os.environ, **read_env(BRIDGE_ENV_FILE)}
         run("node", BRIDGE_DIR / "bridge.js", "--pair-only", "--mode", "bot", "--session", SESSION_DIR,
             cwd=BRIDGE_DIR, env=env, umask=0o077)
     bot = paired_phone()
     if not bot:
-        raise SetupError("WhatsApp no quedó vinculado. Vuelve a ejecutar ./onboard.py.")
+        raise SetupError("WhatsApp was not linked. Run ./onboard.py again.")
     if bot == user_phone:
         raise SetupError(
-            "El número vinculado es el tuyo. El bot necesita otra cuenta: WhatsApp no entrega como entrantes "
-            f"los mensajes propios. Quita el dispositivo en tu teléfono, borra {SESSION_DIR} y repite."
+            "The linked number is yours. The bot needs another account: WhatsApp does not deliver your own "
+            f"messages as incoming ones. Remove the device on your phone, delete {SESSION_DIR} and try again."
         )
-    print("  ✅ WhatsApp vinculado")
+    print("  ✅ WhatsApp linked")
 
 
 def start_bridge() -> None:
@@ -408,27 +408,27 @@ def start_bridge() -> None:
     must("systemctl", "--user", "enable", BRIDGE_UNIT)
     must("systemctl", "--user", "restart", BRIDGE_UNIT)
     wait_until(lambda: call(BRIDGE_SOCKET, "/health", timeout=5).get("status") == "connected", 90,
-               f"El bridge (journalctl --user -u {BRIDGE_UNIT})")
-    print("  ✅ Conectado a WhatsApp")
+               f"The bridge (journalctl --user -u {BRIDGE_UNIT})")
+    print("  ✅ Connected to WhatsApp")
 
 
 def find_communities(name: str) -> list[str]:
     res = call(BRIDGE_SOCKET, "/groups")
     if not res.get("success"):
-        raise SetupError(f"No se pudieron leer las comunidades: {res.get('error')}")
+        raise SetupError(f"Could not read the communities: {res.get('error')}")
     return [jid for jid, g in res["groups"].items() if g.get("isCommunity") and g.get("subject") == name]
 
 
 def ensure_community(name: str) -> tuple[str, str]:
     """(jid, name) of the community to use. Never takes an existing one without asking."""
-    print("\n⑤ Comunidad")
+    print("\n⑤ Community")
     while existing := find_communities(name):
-        print(f"  Ya existe una comunidad «{name}» en esta cuenta. Si la usa otro Shepherd, NO la compartas.")
-        if len(existing) == 1 and confirm("  ¿Usar esa misma?", False):
+        print(f"  A community named \"{name}\" already exists on this account. If another Shepherd uses it, do NOT share it.")
+        if len(existing) == 1 and confirm("  Use that one?", False):
             return existing[0], name
-        name = ask("  Otro nombre para la comunidad nueva") or name
+        name = ask("  Another name for the new community") or name
     res = call(BRIDGE_SOCKET, "/community/create", {
-        "subject": name, "description": f"Agentes de Herdr en {socket.gethostname()}",
+        "subject": name, "description": f"Herdr agents on {socket.gethostname()}",
     })
     jid = (res.get("community") or {}).get("id")
     if not jid:  # it may have been created even though the answer was lost
@@ -436,17 +436,17 @@ def ensure_community(name: str) -> tuple[str, str]:
         found = find_communities(name)
         jid = found[0] if len(found) == 1 else ""
     if not jid:
-        raise SetupError(f"No se pudo crear la comunidad: {res.get('error') or 'respuesta vacía'}")
-    print(f"  ✅ Creada «{name}»")
+        raise SetupError(f"Could not create the community: {res.get('error') or 'empty answer'}")
+    print(f"  ✅ Created \"{name}\"")
     return jid, name
 
 
 def resolve_lid(phone: str) -> str:
     lid = call(BRIDGE_SOCKET, f"/lid/{phone}").get("lid") or ""
     if re.fullmatch(r"\d+@lid", lid):
-        print("  ✅ LID resuelto")
+        print("  ✅ LID resolved")
         return lid
-    print("  ⚠️  No se pudo obtener tu LID. Si Shepherd ignora tus mensajes, repite ./onboard.py.")
+    print("  ⚠️  Could not get your LID. If Shepherd ignores your messages, run ./onboard.py again.")
     return ""
 
 
@@ -455,7 +455,7 @@ def enable_linger() -> None:
     if run_quiet("loginctl", "show-user", user, "-p", "Linger", "--value")[1] != "yes":
         run_quiet("loginctl", "enable-linger", user)
     if run_quiet("loginctl", "show-user", user, "-p", "Linger", "--value")[1] != "yes":
-        print(f"  ⚠️  Para que siga activo al cerrar SSH, ejecuta: sudo loginctl enable-linger {user}")
+        print(f"  ⚠️  To keep it running after SSH closes, run: sudo loginctl enable-linger {user}")
 
 
 def start_shepherd() -> None:
@@ -465,15 +465,15 @@ def start_shepherd() -> None:
     health = wait_until(lambda: call(WEBHOOK_SOCKET, "/health", timeout=5).get("status") == "ok", 45,
                         f"Shepherd (journalctl --user -u {SHEPHERD_UNIT})")
     if health:
-        print("  ✅ Activo")
+        print("  ✅ Running")
     enable_linger()
 
 
 def setup() -> None:
     if not check():
-        raise SetupError("Faltan requisitos (❌). No se ha cambiado nada.")
+        raise SetupError("Requirements are missing (❌). Nothing was changed.")
     if not sys.stdin.isatty():
-        raise SetupError("Ejecútalo en una terminal: hay que responder preguntas y escanear un QR.")
+        raise SetupError("Run it in a terminal: it asks questions and shows a QR code.")
 
     update_env(ENV_FILE, {
         **ask_settings(read_env(ENV_FILE)),
@@ -507,15 +507,15 @@ def setup() -> None:
     start_bridge()  # now with the LID in its allowlist
     start_shepherd()
     print(
-        f"\n🐑 Listo: «{env.get('SHEPHERD_COMMUNITY_NAME', '')}».\n"
-        "   Abre un agente en Herdr dentro de un proyecto (no en tu carpeta personal, que se ignora)\n"
-        "   y en unos segundos te llegará su grupo."
+        f"\n🐑 Done: \"{env.get('SHEPHERD_COMMUNITY_NAME', '')}\".\n"
+        "   Open an agent in Herdr inside a project (not your home folder, which is ignored)\n"
+        "   and its group arrives within seconds."
     )
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Configura Shepherd en esta máquina.")
-    parser.add_argument("--check", action="store_true", help="solo comprueba; no cambia nada")
+    parser = argparse.ArgumentParser(description="Set up Shepherd on this machine.")
+    parser.add_argument("--check", action="store_true", help="only check; change nothing")
     args = parser.parse_args()
     try:
         if args.check:
@@ -525,7 +525,7 @@ def main() -> int:
     except SetupError as e:
         print(f"\n❌ {e}", file=sys.stderr)
     except (KeyboardInterrupt, EOFError):
-        print("\nCancelado. Puedes repetir ./onboard.py: conserva lo que ya esté hecho.", file=sys.stderr)
+        print("\nCancelled. You can run ./onboard.py again: it keeps what is already done.", file=sys.stderr)
     return 1
 
 

@@ -129,9 +129,9 @@ class TestParseDialog(unittest.TestCase):
 
     def test_format_lists_options_and_hint(self):
         text = format_dialog(dialog("perm_bash"))
-        self.assertIn("🔐 *[Permiso]*", text)
+        self.assertIn("🔐 *[Permission]*", text)
         self.assertIn("*4.* No", text)
-        self.assertIn("`4 <texto>`", text)
+        self.assertIn("`4 <text>`", text)
         multi = format_dialog(dialog("ask_multi_q1_toggled"))
         self.assertIn("*1.* ☑ Login", multi)
         self.assertIn("`1 3`", multi)
@@ -142,7 +142,7 @@ class TestParseAnswer(unittest.TestCase):
         d = dialog("perm_bash")
         self.assertEqual(parse_answer("2", d), Answer([2]))
         self.assertEqual(parse_answer(" 1. ", d), Answer([1]))
-        self.assertIn("No hay opción 7", parse_answer("7", d))
+        self.assertIn("There is no option 7", parse_answer("7", d))
 
     def test_number_words_and_yes_no(self):
         d = dialog("perm_bash")
@@ -152,7 +152,7 @@ class TestParseAnswer(unittest.TestCase):
         self.assertEqual(parse_answer("no", d), Answer([4]))
         self.assertEqual(parse_answer("No, exit".split(",")[0], dialog("trust")), Answer([1]))
         self.assertEqual(parse_answer("yes", dialog("trust")), Answer([2]))
-        self.assertIn("ambiguo", parse_answer("sí", dialog("exit_plan")))
+        self.assertIn("ambiguous", parse_answer("sí", dialog("exit_plan")))
 
     def test_permission_instructions(self):
         d = dialog("perm_bash")
@@ -166,8 +166,8 @@ class TestParseAnswer(unittest.TestCase):
         d = dialog("ask_single")
         self.assertEqual(parse_answer("Kotlin", d), Answer([4], "Kotlin"))
         self.assertEqual(parse_answer("4 Kotlin", d), Answer([4], "Kotlin"))
-        self.assertIn("necesita tu texto", parse_answer("4", d))
-        self.assertIn("no lleva texto", parse_answer("2 porque sí", d))
+        self.assertIn("needs your text", parse_answer("4", d))
+        self.assertIn("does not take text", parse_answer("2 porque sí", d))
 
     def test_plan_feedback(self):
         d = dialog("exit_plan")
@@ -180,8 +180,8 @@ class TestParseAnswer(unittest.TestCase):
         self.assertEqual(parse_answer("1 y 2", d), Answer([1, 2]))
         self.assertEqual(parse_answer("1 4 Morado", d), Answer([1, 4], "Morado"))
         self.assertEqual(parse_answer("Morado", d), Answer([4], "Morado"))
-        self.assertIn("necesita tu texto", parse_answer("1 4", d))
-        self.assertIn("necesita tu texto", parse_answer("1 Morado", d))
+        self.assertIn("needs your text", parse_answer("1 4", d))
+        self.assertIn("needs your text", parse_answer("1 Morado", d))
 
     def test_review_needs_a_number(self):
         self.assertIsInstance(parse_answer("hola", dialog("ask_multi_submit")), str)
@@ -267,8 +267,8 @@ class TestToolContext(unittest.TestCase):
 
     def test_question_position(self):
         tool = {"name": "AskUserQuestion", "input": {"questions": [{"question": "¿Qué features quieres?"}, {"question": "¿Qué base de datos?"}]}}
-        self.assertIn("[Pregunta 2/2]", format_dialog(dialog("ask_multi_q2"), tool))
-        self.assertIn("[Pregunta]*", format_dialog(dialog("ask_single"), {"name": "AskUserQuestion", "input": {"questions": [{"question": "¿Qué lenguaje prefieres?"}]}}))
+        self.assertIn("[Question 2/2]", format_dialog(dialog("ask_multi_q2"), tool))
+        self.assertIn("[Question]*", format_dialog(dialog("ask_single"), {"name": "AskUserQuestion", "input": {"questions": [{"question": "¿Qué lenguaje prefieres?"}]}}))
 
     def test_previews_are_shown(self):
         tool = {"name": "AskUserQuestion", "input": {"questions": [{"question": "¿Qué layout?", "options": [
@@ -398,7 +398,7 @@ class TestDialogFlow(_Case):
         self.coord.herdr.run_key_steps = answered
         await self.coord.handle_whatsapp_message(self.wa("2"))
         self.assertEqual(self.steps, [[("key", "2")]])
-        self.assertIn("Respondido: *Yes, and always allow", self.sent[-1])
+        self.assertIn("Answered: *Yes, and always allow", self.sent[-1])
         self.coord.herdr.prompt_agent.assert_not_called()
         self.assertTrue(self.entry["awaiting_turn_completion"])
 
@@ -414,7 +414,7 @@ class TestDialogFlow(_Case):
         await self.coord.handle_whatsapp_message(self.wa("1"))
         self.screen = fixture("perm_bash")  # the same command asked again
         await self.show(first=False)
-        self.assertEqual(sum("*[Permiso]*" in s for s in self.sent), 2)
+        self.assertEqual(sum("*[Permission]*" in s for s in self.sent), 2)
 
     async def test_transcript_catching_up_does_not_resend(self):
         await self.show()
@@ -433,14 +433,14 @@ class TestDialogFlow(_Case):
         self.screen = fixture("perm_edit")  # changed before the poll loop noticed
         await self.coord.handle_whatsapp_message(self.wa("1"))
         self.assertEqual(self.steps, [])
-        self.assertIn("pregunta otra cosa", self.sent[-1])
+        self.assertIn("asking something else", self.sent[-1])
         self.assertIn("notas.txt", self.sent[-1])
 
     async def test_invalid_reply_explains(self):
         await self.show()
         await self.coord.handle_whatsapp_message(self.wa("9"))
         self.assertEqual(self.steps, [])
-        self.assertIn("No hay opción 9", self.sent[-1])
+        self.assertIn("There is no option 9", self.sent[-1])
 
     async def test_unchanged_dialog_is_reported(self):
         await self.show()
@@ -458,7 +458,7 @@ class TestDialogFlow(_Case):
         self.screen = fixture("exit_plan")  # not seen by the poll loop yet
         await self.coord.handle_whatsapp_message(self.wa("añade tests"))
         self.coord.herdr.prompt_agent.assert_not_called()
-        self.assertIn("pregunta otra cosa", self.sent[-1])
+        self.assertIn("asking something else", self.sent[-1])
 
     async def test_prompt_to_an_idle_agent_without_dialog_is_sent(self):
         self.live["agent_status"] = "idle"
@@ -477,7 +477,7 @@ class TestDialogFlow(_Case):
     async def test_unrecognized_dialog_falls_back_to_typing(self):
         self.screen = "Some agent\nAllow this? [y/N]"
         await self.show()
-        self.assertIn("Aprobación pendiente", self.sent[-1])
+        self.assertIn("Approval Needed", self.sent[-1])
         self.assertIn("Allow this? [y/N]", self.sent[-1])
         await self.coord.handle_whatsapp_message(self.wa("y"))
         self.coord.herdr.prompt_agent.assert_awaited_once()
@@ -531,7 +531,7 @@ class TestDialogFlow(_Case):
     async def test_poll_shows_dialog_and_forgets_it_when_unblocked(self):
         with patch_coordinator("fetch_recent_history", AsyncMock(return_value=[])):
             await self.coord.poll_agent_terminal_changes()
-            self.assertTrue(any("[Permiso]" in s for s in self.sent))
+            self.assertTrue(any("[Permission]" in s for s in self.sent))
             self.assertIn("g@g.us", self.coord._dialogs)
             self.live["agent_status"] = "working"
             await self.coord.poll_agent_terminal_changes()
