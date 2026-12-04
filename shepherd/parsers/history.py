@@ -1,5 +1,5 @@
 """
-History parsers for Antigravity (Agy), Codex, Hermes and Claude Code session logs.
+History parsers for Antigravity (Agy), Codex, Hermes, Claude Code, OpenCode and Pi session logs.
 """
 
 from collections import deque
@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 from shepherd.config import CLAUDE_PROJECTS_DIR
 from shepherd.utils import norm_hash
 
@@ -15,6 +16,8 @@ logger = logging.getLogger("shepherd.parsers.history")
 
 # Claude Code stores each session at <projects>/<encoded-cwd>/<session_id>.jsonl
 _claude_path_cache: dict[str, str] = {}
+# Pi reports its session file; a bare id is looked up under <dir>/sessions/*/*_<id>.jsonl
+_pi_path_cache: dict[str, str] = {}
 # Codex rollouts live in dated folders, so finding one needs a recursive glob
 _codex_path_cache: dict[str, str] = {}
 # (agent_kind, session_id, limit) -> (file signature, parsed messages)
@@ -367,12 +370,176 @@ def get_claude_history(session_id: str, limit: int = 10) -> list[dict]:
     return messages[-limit:] if limit > 0 else []
 
 
+def opencode_db_path() -> str:
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(data_home, "opencode", "opencode.db")
+
+
+def _opencode_rows(db: sqlite3.Connection, session_id: str, limit: int) -> list[tuple[str, str, str]]:
+    """(id, role, text) of the prompts and final answers, oldest first."""
+    has_v2 = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'session_message'").fetchone()
+    if has_v2:
+        rows = db.execute(
+            "SELECT id, type, data FROM session_message WHERE session_id = ? AND (type = 'user' OR "
+            "(type = 'assistant' AND json_extract(data, '$.finish') = 'stop')) ORDER BY seq DESC LIMIT ?",
+            (session_id, limit),
+        ).fetchall()
+        if rows:
+            # Newer versions keep an answer's text in session_part instead of the message itself
+            parts: dict[str, list[str]] = {}
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'session_part'").fetchone():
+                ids = [r[0] for r in rows if r[1] == "assistant"]
+                marks = ",".join("?" * len(ids))
+                for message_id, data in db.execute(
+                    f"SELECT message_id, data FROM session_part WHERE message_id IN ({marks}) "
+                    "AND type = 'text' ORDER BY message_id, ordinal", ids
+                ) if ids else []:
+                    text = (json.loads(data).get("text") or "").strip()
+                    if text:
+                        parts.setdefault(message_id, []).append(text)
+            result = []
+            for msg_id, kind, data in reversed(rows):
+                d = json.loads(data)
+                if kind == "user":
+                    text = d.get("text") or ""
+                else:
+                    blocks = [
+                        p.get("text", "").strip() for p in d.get("content") or []
+                        if isinstance(p, dict) and p.get("type") == "text" and p.get("text", "").strip()
+                    ]
+                    text = "\n\n".join(blocks or parts.get(msg_id, []))
+                result.append((msg_id, kind, text))
+            return result
+
+    # Sessions written by OpenCode before its v2 storage: one row per message, text in parts
+    messages = db.execute(
+        "SELECT id, json_extract(data, '$.role') FROM message WHERE session_id = ? AND "
+        "(json_extract(data, '$.role') = 'user' OR json_extract(data, '$.finish') = 'stop') "
+        "ORDER BY time_created DESC LIMIT ?",
+        (session_id, limit),
+    ).fetchall()
+    if not messages:
+        return []
+    ids = [m[0] for m in messages]
+    texts: dict[str, list[str]] = {}
+    marks = ",".join("?" * len(ids))
+    for message_id, data in db.execute(
+        f"SELECT message_id, data FROM part WHERE message_id IN ({marks}) ORDER BY time_created", ids
+    ):
+        p = json.loads(data)
+        if p.get("type") == "text" and not p.get("synthetic") and (p.get("text") or "").strip():
+            texts.setdefault(message_id, []).append(p["text"].strip())
+    return [(mid, role, "\n\n".join(texts.get(mid, []))) for mid, role in reversed(messages)]
+
+
+def get_opencode_history(session_id: str, limit: int = 10) -> list[dict]:
+    """Retrieves recent conversation history from OpenCode's SQLite database."""
+    path = opencode_db_path()
+    if not os.path.exists(path):
+        return []
+    messages = []
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        try:
+            rows = _opencode_rows(db, session_id, limit)
+        finally:
+            db.close()
+        for msg_id, kind, text in rows:
+            role = "user" if kind == "user" else "agent"
+            text = sanitize_user_input(text) if role == "user" else text.strip()
+            if text:
+                messages.append({
+                    "id": f"opencode:{session_id}:{msg_id}",
+                    "role": role,
+                    "text": text,
+                    "hash": norm_hash(text),
+                })
+    except Exception as e:
+        logger.error(f"Failed to read opencode session {session_id}: {e!r}")
+        return []
+    return messages
+
+
+def find_pi_session(session: str) -> str | None:
+    """Pi's session file: Herdr reports its path (or, from older integrations, its id)."""
+    if os.path.isabs(session):
+        return session if os.path.isfile(session) else None
+    cached = _pi_path_cache.get(session)
+    if cached and os.path.exists(cached):
+        return cached
+    base = os.path.expanduser(os.environ.get("PI_CODING_AGENT_DIR") or "~/.pi/agent")
+    matches = glob.glob(os.path.join(glob.escape(base), "sessions", "*", f"*_{glob.escape(session)}.jsonl"))
+    if not matches:
+        return None
+    path = max(matches, key=os.path.getmtime)
+    _pi_path_cache[session] = path
+    return path
+
+
+def _pi_text(content) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        return "\n\n".join(
+            b.get("text", "").strip() for b in content
+            if isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip()
+        )
+    return ""
+
+
+def get_pi_history(session: str, limit: int = 10) -> list[dict]:
+    """Retrieves recent conversation history from a Pi session file (JSONL)."""
+    path = find_pi_session(session)
+    if not path:
+        return []
+    session_id = os.path.basename(path).rsplit("_", 1)[-1].removesuffix(".jsonl")
+    messages = deque(maxlen=limit)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                if '"message"' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except Exception:
+                    continue
+                msg = entry.get("message") if entry.get("type") == "message" else None
+                if not isinstance(msg, dict):
+                    continue
+                role = msg.get("role")
+                if role == "user":
+                    text = sanitize_user_input(_pi_text(msg.get("content")))
+                elif role == "assistant" and msg.get("stopReason") == "stop":
+                    # Other stop reasons ("toolUse") are narration before a tool call
+                    text = _pi_text(msg.get("content"))
+                else:
+                    continue
+                if text:
+                    messages.append({
+                        "id": f"pi:{session_id}:{entry.get('id') or norm_hash(text)}",
+                        "role": "user" if role == "user" else "agent",
+                        "text": text,
+                        "hash": norm_hash(text),
+                    })
+    except Exception as e:
+        logger.error(f"Failed to read pi session {session_id}: {e}")
+        return []
+    return list(messages)
+
+
 _PARSERS = {
     "agy": get_agy_history,
     "codex": get_codex_history,
     "hermes": get_hermes_history,
     "claude": get_claude_history,
+    "opencode": get_opencode_history,
+    "pi": get_pi_history,
 }
+
+
+def has_transcript(agent_kind: str | None, session_id: str | None) -> bool:
+    """Whether the agent's messages come from its session log (otherwise from its screen)."""
+    return bool(session_id) and agent_kind in _PARSERS
 
 
 def history_source_paths(agent_kind: str, session_id: str | None) -> list[str]:
@@ -388,6 +555,12 @@ def history_source_paths(agent_kind: str, session_id: str | None) -> list[str]:
         return [os.path.expanduser(f"~/.hermes/sessions/{session_id}.json")]
     if agent_kind == "claude":
         p = find_claude_transcript(session_id)
+        return [p] if p else []
+    if agent_kind == "opencode":
+        db = opencode_db_path()
+        return [db, f"{db}-wal"]
+    if agent_kind == "pi":
+        p = find_pi_session(session_id)
         return [p] if p else []
     return []
 
@@ -431,11 +604,11 @@ async def fetch_recent_history(
     limit: int = 10,
 ) -> list[dict]:
     """Fetches up to `limit` recent messages between user and agent."""
-    if session_id and agent_kind in _PARSERS:
+    if has_transcript(agent_kind, session_id):
         return get_session_history(agent_kind, session_id, limit=limit)
 
-    # Fallback to terminal output ONLY for untracked raw panes without session ID
-    if pane_id and herdr_client and not session_id:
+    # No log Shepherd can read (no session, or an agent without a parser): read the screen
+    if pane_id and herdr_client:
         try:
             output = await herdr_client.read_agent(pane_id, lines=120)
             cleaned = extract_latest_response_fn(output)

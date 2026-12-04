@@ -170,3 +170,92 @@ def extract_latest_response(raw_output: str) -> str:
 
     trimmed = "\n".join(clean_lines).strip()
     return trimmed if trimmed else ""
+
+
+# --- Answers read from the screen, for agents without a log Shepherd can read ---
+
+_BORDER_CHARS = "┃│║╹╻▏▕▌▐"
+_CHROME_CHARS = set(_BORDER_CHARS + "▀▄█■─━═╭╮╰╯┌┐└┘├┤┬┴┼╌╍▔▁╴╶ \t")
+_FOOTER_RE = re.compile(
+    r"(ctrl\+\w|shift\+tab|alt\+\w|esc to |enter to |tok/s|tokens?\b.*\d|\d+(\.\d+)?k \(\d+%\)|\(\d+%\)\s*$)",
+    re.I,
+)
+_THOUGHT_RE = re.compile(r"^[+\-▸▾›>]?\s*\d+\s+thoughts?$|^thinking\b", re.I)
+
+
+def _content_lines(text: str) -> list[str]:
+    return [l for l in strip_terminal_escapes(text or "").splitlines()]
+
+
+def _is_chrome(stripped: str) -> bool:
+    return not stripped or set(stripped) <= _CHROME_CHARS
+
+
+def _is_content(line: str) -> bool:
+    """A line of conversation: not a border, box, status bar or key hint."""
+    stripped = line.strip()
+    return bool(stripped) and not _is_chrome(stripped) and not stripped.startswith(tuple(_BORDER_CHARS)) \
+        and not _FOOTER_RE.search(stripped)
+
+
+def _anchor_index(lines: list[str], before: str) -> int | None:
+    """Index of the last conversation line the screen already showed when the turn started."""
+    old = [l.strip() for l in _content_lines(before) if _is_content(l)]
+    new = [(i, l.strip()) for i, l in enumerate(lines) if _is_content(l)]
+    texts = [t for _, t in new]
+    for size in (3, 2, 1):
+        tail = old[-size:]
+        if len(tail) < size:
+            continue
+        for k in range(len(texts) - size, -1, -1):
+            if texts[k:k + size] == tail:
+                return new[k + size - 1][0]
+    return None
+
+
+def extract_screen_answer(raw_output: str, prompt: str | None = None, before: str | None = None) -> str:
+    """The answer an agent wrote on screen during its last turn, without the UI around it.
+
+    `before` is the screen when the turn started and `prompt` the text sent, when known.
+    """
+    lines = _content_lines(raw_output)
+    start = 0
+    anchor = _anchor_index(lines, before) if before else None
+    if anchor is not None:
+        start = anchor + 1
+    key = next((l.strip() for l in (prompt or "").splitlines() if l.strip()), "")[:40]
+    if key:
+        hits = [i for i in range(start, len(lines)) if key in lines[i]]
+        if hits:
+            start = hits[-1] + 1
+    elif anchor is None:
+        # Nothing to measure against: the classic parser cuts at the last prompt it recognizes
+        lines = extract_latest_response(raw_output).splitlines()
+        start = 0
+
+    out: list[str] = []
+    for line in lines[start:]:
+        s = line.rstrip()
+        bordered = s.lstrip().startswith(tuple(_BORDER_CHARS))
+        stripped = s.strip().strip(_BORDER_CHARS).strip()
+        if bordered and any(l.strip() for l in out):
+            break  # the next box (input field, next prompt) starts after the answer
+        if bordered or (_is_chrome(stripped) and stripped):
+            continue
+        if not any(l.strip() for l in out) and stripped.startswith(("> ", "› ", "❯ ")):
+            continue  # the prompt itself, echoed by the agent
+        if not stripped:
+            out.append("")
+            continue
+        if _FOOTER_RE.search(stripped) or _THOUGHT_RE.match(stripped):
+            continue
+        out.append(s)
+
+    body = [l for l in out]
+    while body and not body[0].strip():
+        body.pop(0)
+    while body and not body[-1].strip():
+        body.pop()
+    indent = min((len(l) - len(l.lstrip()) for l in body if l.strip()), default=0)
+    text = "\n".join(l[indent:] for l in body)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()

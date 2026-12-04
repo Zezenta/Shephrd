@@ -10,7 +10,7 @@ import os
 import signal
 
 from shepherd.config import LOG_FILE
-from shepherd.parsers.history import fetch_recent_history
+from shepherd.parsers.history import fetch_recent_history, has_transcript
 from shepherd.wa_format import markdown_to_whatsapp
 from shepherd.parsers.terminal import extract_latest_response
 
@@ -81,6 +81,15 @@ class CommandHandlers:
         logger.info(f"Received history command (limit={limit}) for pane {target_pane}")
         agent_kind = entry.get("agent_kind")
         session_id = entry.get("session_id")
+        if not has_transcript(agent_kind, session_id):
+            # Read from its screen: the screen holds no clean history, only the last answer sent
+            last = entry.get("last_sent_response")
+            await self._reply(
+                chat_id,
+                "📜 *[Shepherd]* This agent's history cannot be read, only its screen."
+                + (f"\n\n🤖 *Last answer*:\n{last[:1500]}" if last else ""),
+            )
+            return
         history = await fetch_recent_history(
             self.herdr, agent_kind, session_id, target_pane, extract_latest_response, limit=limit
         )

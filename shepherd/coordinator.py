@@ -42,13 +42,14 @@ from shepherd.parsers.history import (
     get_agent_history_mtime,
     get_claude_pending_tool_uses,
     get_claude_plan,
+    has_transcript,
 )
 from shepherd.parsers.terminal import (
-    is_terminal_idle_prompt,
     is_terminal_still_working,
     extract_desktop_prompt,
     extract_question_dialog,
     extract_latest_response,
+    extract_screen_answer,
 )
 from shepherd.transcription import Transcriber, TranscriptionError
 from shepherd.utils import norm_hash, chunk_markdown, append_synced_ids
@@ -74,7 +75,7 @@ BARE_NUMERIC_ARG_COMMANDS = {"history", "logs", "log"}
 PENDING_PROMPT_TTL_SECONDS = 3600
 
 # Agents that report a session id to Herdr some seconds after starting
-SESSION_AGENT_KINDS = {"claude", "agy", "codex", "hermes"}
+SESSION_AGENT_KINDS = {"claude", "agy", "codex", "hermes", "pi"}  # OpenCode reports it on the first prompt
 
 # WhatsApp voice notes ("ptt") and audio files
 VOICE_MEDIA_TYPES = ("ptt", "audio")
@@ -101,6 +102,13 @@ DIALOG_CONTEXT_WAIT_SECONDS = 4.0
 DIALOG_RECHECK_SECONDS = 15.0
 
 
+# Agent kinds Herdr detects, as shown in group names (others are capitalized)
+AGENT_LABELS = {
+    "opencode": "OpenCode", "omp": "OMP", "mastracode": "Mastra Code", "qodercli": "Qoder",
+    "copilot": "Copilot", "kiro": "Kiro", "cline": "Cline", "devin": "Devin",
+}
+
+
 def generate_agent_group_title(
     ws_label: str,
     agent_kind: str,
@@ -125,7 +133,7 @@ def generate_agent_group_title(
           '📁 HOLY WAR · Tab 4 · p4 (Claude)'
     """
     clean_ws = ws_label or "workspace"
-    clean_kind = (agent_kind or "agent").capitalize()
+    clean_kind = AGENT_LABELS.get(agent_kind) or (agent_kind or "agent").capitalize()
 
     tab_label = (tab_info or {}).get("label")
     tab_num = (tab_info or {}).get("number")
@@ -208,6 +216,9 @@ class ShepherdCoordinator(CommandHandlers):
         self._answering: set[str] = set()  # group_jids whose dialog is being answered right now
         self._dialog_first_seen: dict[str, tuple[str, float]] = {}  # group_jid -> (screen signature, time)
         self._state_changed_at: dict[str, float] = {}  # pane_id -> last change of agent state
+        # pane_id -> (screen when the turn started, prompt sent from WhatsApp), for agents read from the screen
+        self._turn_screens: dict[str, tuple[str, str | None]] = {}
+        self._last_screens: dict[str, str] = {}  # pane_id -> screen at the end of the last turn
 
     def _spawn(self, coro) -> asyncio.Task:
         """Starts a fire-and-forget task and keeps a reference so it is not garbage collected."""
@@ -480,6 +491,8 @@ class ShepherdCoordinator(CommandHandlers):
 
     async def seed_known_history(self, entry: dict):
         """Marks all current messages in the agent's history as synced to prevent replaying past messages."""
+        if not has_transcript(entry.get("agent_kind"), entry.get("session_id")):
+            return
         history = await fetch_recent_history(
             self.herdr, entry.get("agent_kind"), entry.get("session_id"),
             entry.get("active_pane_id"), extract_latest_response, limit=50,
@@ -512,6 +525,11 @@ class ShepherdCoordinator(CommandHandlers):
 
         failures, next_attempt = self._send_backoff.get(group_jid, (0, 0.0))
         if time.monotonic() < next_attempt:
+            return 0
+
+        # An agent read from its screen is sent only when its turn ends: the screen may
+        # show a splash or a half-written answer, never something to forward as is
+        if not has_transcript(entry.get("agent_kind"), entry.get("session_id")):
             return 0
 
         if not entry.get("dedup_v2"):
@@ -1123,6 +1141,7 @@ class ShepherdCoordinator(CommandHandlers):
         self.messages_forwarded += 1
         entry["wa_in_flight"] = True
         entry["awaiting_turn_completion"] = True
+        entry["turn_seen_working"] = False
         entry["turn_started_at"] = time.time()
         entry["last_typing_sent"] = time.time()
         entry["last_wa_message"] = clean_body
@@ -1137,6 +1156,10 @@ class ShepherdCoordinator(CommandHandlers):
 
         # Immediately set writing presence so user sees feedback right away
         self._spawn(self.whatsapp.send_typing(chat_id, "composing"))
+
+        if not has_transcript(agent_kind, entry.get("session_id")):
+            # Its answer will be what appears on screen after this point
+            self._turn_screens[target_pane] = (await self.herdr.read_agent(target_pane, lines=120), clean_body)
 
         if images:
             ok = await self.herdr.prompt_agent_with_images(target_pane, agent_kind, images, body.strip())
@@ -1251,6 +1274,7 @@ class ShepherdCoordinator(CommandHandlers):
             # The next screen (another question, the review) is looked for even if Herdr calls it idle
             self._state_changed_at[pane_id] = time.time()
             entry["awaiting_turn_completion"] = True
+            entry["turn_seen_working"] = False
             entry["turn_started_at"] = time.time()
             entry["last_typing_sent"] = time.time()
             self.registry.save()
@@ -1365,15 +1389,35 @@ class ShepherdCoordinator(CommandHandlers):
                 self._dialogs.pop(group_jid, None)
                 self._dialog_first_seen.pop(group_jid, None)
 
+            from_screen = not has_transcript(agent_kind, entry.get("session_id"))
+            if from_screen and pane_id not in self._last_screens and status in ("idle", "done"):
+                # Reference for the first turn typed on the computer
+                self._last_screens[pane_id] = await self.herdr.read_agent(pane_id, lines=120)
+            if status == "working":
+                entry["turn_seen_working"] = True
+                if from_screen and pane_id not in self._turn_screens:
+                    # A prompt typed on the computer: the answer comes after the last turn's screen
+                    self._turn_screens[pane_id] = (self._last_screens.get(pane_id, ""), None)
+            elif (
+                from_screen and seq_changed and prev_status in ("idle", "done") and status in ("idle", "done")
+                and not entry.get("awaiting_turn_completion")
+            ):
+                # A whole turn ran between two checks: Herdr's state counter moved, the state did not
+                entry["awaiting_turn_completion"] = True
+                entry["turn_seen_working"] = True
+                entry["turn_started_at"] = now
+                self._turn_screens.setdefault(pane_id, (self._last_screens.get(pane_id, ""), None))
+
             # 2. When agent starts working (e.g. prompt entered on desktop)
             if status == "working" and prev_status not in ("working", None):
                 entry["awaiting_turn_completion"] = True
+                entry["turn_seen_working"] = True
                 entry["turn_started_at"] = now
                 entry["last_typing_sent"] = now
                 self._spawn(self.whatsapp.send_typing(group_jid, "composing"))
 
                 # Fallback for untracked raw panes without transcript session
-                if sent_count == 0 and not entry.get("session_id"):
+                if sent_count == 0 and not has_transcript(entry.get("agent_kind"), entry.get("session_id")):
                     output = await self.herdr.read_agent(pane_id, lines=25)
                     prompt = extract_desktop_prompt(output)
                     if prompt:
@@ -1406,7 +1450,7 @@ class ShepherdCoordinator(CommandHandlers):
 
                 # If status is idle or done, verify whether agent has completed response
                 if status in ("idle", "done"):
-                    if entry.get("session_id"):
+                    if has_transcript(entry.get("agent_kind"), entry.get("session_id")):
                         history = await fetch_recent_history(
                             self.herdr, entry.get("agent_kind"), entry.get("session_id"), pane_id, extract_latest_response, limit=3
                         )
@@ -1416,10 +1460,10 @@ class ShepherdCoordinator(CommandHandlers):
                                 turn_finished = True
                         elif not history:
                             turn_finished = True
-                    else:
-                        output = await self.herdr.read_agent(pane_id, lines=40)
-                        if is_terminal_idle_prompt(output):
-                            turn_finished = True
+                    elif entry.get("turn_seen_working"):
+                        # Read from the screen: done once Herdr saw it work and then stop.
+                        # Idle right after a prompt only means the agent has not started yet.
+                        turn_finished = True
 
                 # Safety timeout cap, counted from the last sign of activity so long turns keep typing
                 last_activity = max(entry.get("turn_started_at", 0), entry.get("turn_last_activity", 0))
@@ -1433,10 +1477,12 @@ class ShepherdCoordinator(CommandHandlers):
                     self._spawn(self.whatsapp.send_typing(group_jid, "paused"))
 
                     # Fallback for untracked raw panes without session ID if not sent yet
-                    if not entry.get("session_id"):
-                        output = await self.herdr.read_agent(pane_id, lines=80)
+                    before, prompt = self._turn_screens.pop(pane_id, (None, None))
+                    if not has_transcript(entry.get("agent_kind"), entry.get("session_id")):
+                        output = await self.herdr.read_agent(pane_id, lines=120)
+                        self._last_screens[pane_id] = output
                         if not is_terminal_still_working(output):
-                            cleaned = extract_latest_response(output)
+                            cleaned = markdown_to_whatsapp(extract_screen_answer(output, prompt, before))
                             if cleaned:
                                 c_hash = norm_hash(cleaned)
                                 synced_ids = set(entry.get("synced_msg_ids", []))
