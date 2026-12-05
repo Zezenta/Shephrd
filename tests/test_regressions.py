@@ -261,10 +261,11 @@ class TestBridgeClient(unittest.IsolatedAsyncioTestCase):
 
     async def test_webhook_falls_back_to_a_bridge_from_before_the_rename(self):
         c = WhatsAppClient("http://x")
-        c._post_json = AsyncMock(side_effect=[{"error": "HTTP 404: no", "status": 404}, {"success": True}])
+        c._post_json = AsyncMock(side_effect=[{"error": "HTTP 404: no", "status": 404}, {"success": True}, {"success": True}])
+        self.assertTrue(await c.register_webhook("http://127.0.0.1:3150/webhook"))
         self.assertTrue(await c.register_webhook("http://127.0.0.1:3150/webhook"))
         self.assertEqual([call.args[0] for call in c._post_json.await_args_list],
-                         ["/shephrd/webhook", "/shepherd/webhook"])
+                         ["/shephrd/webhook", "/shepherd/webhook", "/shepherd/webhook"])
 
 
 class TestChunking(unittest.TestCase):

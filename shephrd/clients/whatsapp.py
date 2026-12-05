@@ -24,6 +24,7 @@ class WhatsAppClient(ChatClient):
         # unix:/path/to/bridge.sock, or a plain URL
         self._socket_path = base_url.removeprefix("unix:") if base_url.startswith("unix:") else None
         self.base_url = "http://localhost" if self._socket_path else base_url.rstrip("/")
+        self._webhook_path = "/shephrd/webhook"
         self._session: aiohttp.ClientSession | None = None
         self._send_lock = asyncio.Lock()
         self._last_send_time = 0.0
@@ -86,10 +87,11 @@ class WhatsAppClient(ChatClient):
         body = {"url": url}
         if WEBHOOK_SOCKET:
             body["socketPath"] = WEBHOOK_SOCKET
-        res = await self._post_json("/shephrd/webhook", body)
-        if res.get("status") == 404:
-            # A bridge from before the rename
-            res = await self._post_json("/shepherd/webhook", body)
+        res = await self._post_json(self._webhook_path, body)
+        if res.get("status") == 404 and self._webhook_path == "/shephrd/webhook":
+            # A bridge from before the rename: use its path from now on
+            self._webhook_path = "/shepherd/webhook"
+            res = await self._post_json(self._webhook_path, body)
         return res.get("success", False)
 
     async def create_community_group(self, subject: str, participants: list[str], community_jid: str) -> dict:
