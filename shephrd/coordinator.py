@@ -1,12 +1,12 @@
 """
-Core Shepherd Coordinator orchestrating Herdr terminal agents and WhatsApp Community chats.
+Core Shephrd Coordinator orchestrating Herdr terminal agents and WhatsApp Community chats.
 """
 
 import asyncio
 import logging
 import time
 
-from shepherd.config import (
+from shephrd.config import (
     ALLOWED_SENDER_IDS,
     bare_whatsapp_id,
     BRIDGE_BASE_URL,
@@ -16,35 +16,35 @@ from shepherd.config import (
     MAX_MESSAGE_CHUNK,
     authenticated_webhook_url,
 )
-from shepherd import __version__
-from shepherd.commands import CommandHandlers
-from shepherd.registry import ShepherdRegistry
-from shepherd.clients.herdr import HerdrClient
-from shepherd.clients import make_chat_client
-from shepherd.images import ImageBatch
-from shepherd.transcription import Transcriber
-from shepherd.utils import chunk_markdown
+from shephrd import __version__
+from shephrd.commands import CommandHandlers
+from shephrd.registry import ShephrdRegistry
+from shephrd.clients.herdr import HerdrClient
+from shephrd.clients import make_chat_client
+from shephrd.images import ImageBatch
+from shephrd.transcription import Transcriber
+from shephrd.utils import chunk_markdown
 
-from shepherd.dialog_flow import DialogFlow
-from shepherd.inbound import InboundMessages
-from shepherd.sync_groups import AGENT_LABELS, GroupSync, generate_agent_group_title
-from shepherd.sync_history import HistorySync
-from shepherd.turns import TurnWatcher
+from shephrd.dialog_flow import DialogFlow
+from shephrd.inbound import InboundMessages
+from shephrd.sync_groups import AGENT_LABELS, GroupSync, generate_agent_group_title
+from shephrd.sync_history import HistorySync
+from shephrd.turns import TurnWatcher
 
 # Kept importable from here
-__all__ = ["AGENT_LABELS", "ShepherdCoordinator", "generate_agent_group_title"]
+__all__ = ["AGENT_LABELS", "ShephrdCoordinator", "generate_agent_group_title"]
 
-logger = logging.getLogger("shepherd.coordinator")
+logger = logging.getLogger("shephrd.coordinator")
 
 
-class ShepherdCoordinator(CommandHandlers, GroupSync, HistorySync, InboundMessages, DialogFlow, TurnWatcher):
+class ShephrdCoordinator(CommandHandlers, GroupSync, HistorySync, InboundMessages, DialogFlow, TurnWatcher):
     def __init__(
         self,
         registry_file: str = REGISTRY_FILE,
         herdr_sock_path: str = HERDR_SOCK_PATH,
         bridge_base_url: str = BRIDGE_BASE_URL,
     ):
-        self.registry = ShepherdRegistry(registry_file)
+        self.registry = ShephrdRegistry(registry_file)
         self.registry.deduplicate_by_group_jid()
         self.herdr = HerdrClient(herdr_sock_path)
         self.chat = make_chat_client(bridge_base_url)

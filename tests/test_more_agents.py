@@ -7,9 +7,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from shepherd.coordinator import generate_agent_group_title
-from shepherd.parsers import history
-from shepherd.parsers.history import fetch_recent_history, get_opencode_history, get_pi_history, has_transcript
+from shephrd.coordinator import generate_agent_group_title
+from shephrd.parsers import history
+from shephrd.parsers.history import fetch_recent_history, get_opencode_history, get_pi_history, has_transcript
 from tests.helpers import patch_coordinator
 
 
@@ -183,13 +183,13 @@ def opencode_screen(*turns):
 
 class TestScreenAnswer(unittest.TestCase):
     def test_answer_after_the_prompt_without_the_interface(self):
-        from shepherd.parsers.terminal import extract_screen_answer
+        from shephrd.parsers.terminal import extract_screen_answer
         screen = opencode_screen(("Di hola", "hola"), ("Dos frutas", "Frutas\n\n     - Manzana\n     - Plátano"))
         self.assertEqual(extract_screen_answer(screen, prompt="Dos frutas"), "Frutas\n\n- Manzana\n- Plátano")
         self.assertEqual(extract_screen_answer(screen, prompt="Di hola"), "hola")
 
     def test_answer_after_the_previous_screen(self):
-        from shepherd.parsers.terminal import extract_screen_answer
+        from shephrd.parsers.terminal import extract_screen_answer
         before = opencode_screen(("Di hola", "hola"))
         after = opencode_screen(("Di hola", "hola"), ("Escrito en la PC", "listo"))
         self.assertEqual(extract_screen_answer(after, before=before), "listo")

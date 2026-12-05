@@ -2,8 +2,8 @@
 Parsers for transcripts, rollouts, and terminal output.
 """
 
-from shepherd.parsers.history import get_agy_history, get_codex_history, get_claude_history, fetch_recent_history
-from shepherd.parsers.terminal import (
+from shephrd.parsers.history import get_agy_history, get_codex_history, get_claude_history, fetch_recent_history
+from shephrd.parsers.terminal import (
     is_terminal_idle_prompt,
     is_terminal_still_working,
     extract_desktop_prompt,

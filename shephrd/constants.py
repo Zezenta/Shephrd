@@ -2,10 +2,10 @@
 Timings and command sets shared by the parts of the coordinator.
 """
 
-from shepherd.commands import COMMAND_METHODS
+from shephrd.commands import COMMAND_METHODS
 
-# Every command Shepherd handles itself. Anything else goes to the agent untouched.
-SHEPHERD_COMMANDS = frozenset(COMMAND_METHODS)
+# Every command Shephrd handles itself. Anything else goes to the agent untouched.
+SHEPHRD_COMMANDS = frozenset(COMMAND_METHODS)
 
 # Commands that also work without a prefix, but only when sent as the whole message
 # ("status", "history 5"). Commands with free-form arguments (sh, read, keys...) always

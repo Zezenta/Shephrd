@@ -19,8 +19,8 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from shepherd.utils import norm_hash
-from shepherd.wa_format import markdown_to_whatsapp
+from shephrd.utils import norm_hash
+from shephrd.wa_format import markdown_to_whatsapp
 
 CURSOR_CHARS = "❯›▶"
 RULE_CHARS = set("─━▔")

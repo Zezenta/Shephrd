@@ -10,11 +10,11 @@ from unittest import mock
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from shepherd.chat_format import whatsapp_to_discord, whatsapp_to_telegram_html
-from shepherd.clients.base import SendStatus
-from shepherd.clients.discord import DiscordClient, channel_name
-from shepherd.clients.telegram import TelegramClient, parse_chat_id
-from shepherd.config import bare_whatsapp_id, is_group_chat
+from shephrd.chat_format import whatsapp_to_discord, whatsapp_to_telegram_html
+from shephrd.clients.base import SendStatus
+from shephrd.clients.discord import DiscordClient, channel_name
+from shephrd.clients.telegram import TelegramClient, parse_chat_id
+from shephrd.config import bare_whatsapp_id, is_group_chat
 
 TOKEN = "123:abc"
 _sleep = asyncio.sleep  # the real one, for tests that replace asyncio.sleep
@@ -122,7 +122,7 @@ class TestTelegramClient(unittest.IsolatedAsyncioTestCase):
 
     async def test_rate_limit_waits_and_retries(self):
         self.fake.replies["sendMessage"] = [{"ok": False, "error_code": 429, "parameters": {"retry_after": 3}}]
-        with mock.patch("shepherd.clients.telegram.asyncio.sleep", mock.AsyncMock()) as sleep:
+        with mock.patch("shephrd.clients.telegram.asyncio.sleep", mock.AsyncMock()) as sleep:
             self.assertTrue(await self.client.send_message("tg:-1001:7", "x"))
         sleep.assert_any_call(3.0)
 
@@ -191,7 +191,7 @@ class TestTelegramClient(unittest.IsolatedAsyncioTestCase):
     async def test_polling_survives_errors(self):
         self.fake.replies["getUpdates"] = [{"ok": False, "error_code": 502, "description": "Bad Gateway"}]
         self.update(1, text="después")
-        with mock.patch("shepherd.clients.telegram.asyncio.sleep", mock.AsyncMock()):
+        with mock.patch("shephrd.clients.telegram.asyncio.sleep", mock.AsyncMock()):
             await self.poll_until(1)
         self.assertEqual(self.received[0]["body"], "después")
 
@@ -294,7 +294,7 @@ class TestDiscordClient(unittest.IsolatedAsyncioTestCase):
 
     async def test_rate_limit_waits_and_retries(self):
         self.fake.replies["POST /channels/555/messages"] = [(429, {"retry_after": 1.5})]
-        with mock.patch("shepherd.clients.discord.asyncio.sleep", mock.AsyncMock()) as sleep:
+        with mock.patch("shephrd.clients.discord.asyncio.sleep", mock.AsyncMock()) as sleep:
             self.assertTrue(await self.client.send_message("dc:555", "x"))
         sleep.assert_any_call(1.5)
 
@@ -338,7 +338,7 @@ class TestDiscordClient(unittest.IsolatedAsyncioTestCase):
 
     async def test_gateway_resumes_after_a_disconnect(self):
         self.fake.drop_first_connection = True
-        with mock.patch("shepherd.clients.discord.random.uniform", return_value=0.0):
+        with mock.patch("shephrd.clients.discord.random.uniform", return_value=0.0):
             await self.client.register_webhook("ignored")
             self.fake.events.put_nowait(self.message(9, content="tras reconectar"))
             await self.wait_for(1)
@@ -358,11 +358,11 @@ class TestCoordinatorOnTelegram(unittest.IsolatedAsyncioTestCase):
         await self.server.start_server()
         self.tmp = tempfile.TemporaryDirectory()
         env = {
-            "SHEPHERD_PLATFORM": "telegram", "SHEPHERD_TELEGRAM_BOT_TOKEN": TOKEN,
-            "SHEPHERD_TELEGRAM_CHAT_ID": GROUP, "SHEPHERD_TELEGRAM_USER_ID": "42",
-            "SHEPHERD_TELEGRAM_API_URL": str(self.server.make_url("")).rstrip("/"),
+            "SHEPHRD_PLATFORM": "telegram", "SHEPHRD_TELEGRAM_BOT_TOKEN": TOKEN,
+            "SHEPHRD_TELEGRAM_CHAT_ID": GROUP, "SHEPHRD_TELEGRAM_USER_ID": "42",
+            "SHEPHRD_TELEGRAM_API_URL": str(self.server.make_url("")).rstrip("/"),
         }
-        import shepherd.config as config
+        import shephrd.config as config
         self.patches = [mock.patch.dict(os.environ, env)]
         for name, value in [("CHAT_PLATFORM", "telegram"), ("TELEGRAM_BOT_TOKEN", TOKEN), ("TELEGRAM_CHAT_ID", GROUP),
                             ("ALLOWED_SENDER_IDS", {"tg:42"})]:
@@ -371,12 +371,12 @@ class TestCoordinatorOnTelegram(unittest.IsolatedAsyncioTestCase):
             p.start()
         from tests.helpers import patch_coordinator
         self.sender_patch = patch_coordinator("ALLOWED_SENDER_IDS", {"tg:42"}).start()
-        import shepherd.clients.telegram as tg
-        self.patches.append(mock.patch.object(tg, "TELEGRAM_API_URL", env["SHEPHERD_TELEGRAM_API_URL"]))
+        import shephrd.clients.telegram as tg
+        self.patches.append(mock.patch.object(tg, "TELEGRAM_API_URL", env["SHEPHRD_TELEGRAM_API_URL"]))
         self.patches[-1].start()
-        from shepherd.coordinator import ShepherdCoordinator
-        self.coord = ShepherdCoordinator(registry_file=os.path.join(self.tmp.name, "reg.json"))
-        self.coord.chat.api_url = env["SHEPHERD_TELEGRAM_API_URL"]
+        from shephrd.coordinator import ShephrdCoordinator
+        self.coord = ShephrdCoordinator(registry_file=os.path.join(self.tmp.name, "reg.json"))
+        self.coord.chat.api_url = env["SHEPHRD_TELEGRAM_API_URL"]
         self.coord.chat._min_send_interval = 0
 
     async def asyncTearDown(self):
@@ -388,7 +388,7 @@ class TestCoordinatorOnTelegram(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     async def test_topic_created_prompt_routed_and_answer_sent(self):
-        from shepherd.clients.telegram import TelegramClient
+        from shephrd.clients.telegram import TelegramClient
         self.assertIsInstance(self.coord.chat, TelegramClient)
         self.assertIs(self.coord.chat.on_message.__func__, type(self.coord).accept_message)
 

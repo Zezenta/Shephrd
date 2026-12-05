@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Shepherd: Herdr-to-WhatsApp Community Multi-Agent Coordinator Daemon
+Shephrd: Herdr-to-WhatsApp Community Multi-Agent Coordinator Daemon
 
 Entrypoint runner script for systemd service and manual daemon executions.
 """
@@ -13,7 +13,7 @@ import signal
 from logging.handlers import RotatingFileHandler
 from aiohttp import web
 
-from shepherd.config import (
+from shephrd.config import (
     PLATFORM_NAME,
     config_problems,
     ENV_FILE,
@@ -25,16 +25,16 @@ from shepherd.config import (
     LOG_LEVEL,
     LOG_FILE,
 )
-import shepherd.config
-from shepherd import __version__
-from shepherd.config import MEDIA_RETENTION_DAYS, media_dirs, migrate_legacy_registry
-from shepherd.utils import check_private_folder, prune_old_files
-from shepherd.coordinator import ShepherdCoordinator
+import shephrd.config
+from shephrd import __version__
+from shephrd.config import MEDIA_RETENTION_DAYS, media_dirs, migrate_legacy_registry
+from shephrd.utils import check_private_folder, prune_old_files
+from shephrd.coordinator import ShephrdCoordinator
 
 # Configure root logger with stream and rotating file handlers
 os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
 formatter = logging.Formatter(
-    "%(asctime)s [%(levelname)s] [Shepherd] %(message)s",
+    "%(asctime)s [%(levelname)s] [Shephrd] %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 
@@ -58,11 +58,11 @@ try:
 except Exception as e:
     print(f"Warning: Failed to initialize file logger at {LOG_FILE}: {e}")
 
-logger = logging.getLogger("shepherd")
+logger = logging.getLogger("shephrd")
 
 if moved := migrate_legacy_registry():
     logger.info(f"Moved the registry out of the code folder, to {moved}")
-coordinator = ShepherdCoordinator(registry_file=shepherd.config.REGISTRY_FILE)
+coordinator = ShephrdCoordinator(registry_file=shephrd.config.REGISTRY_FILE)
 
 
 async def webhook_handler(request: web.Request) -> web.Response:
@@ -131,7 +131,7 @@ async def init_app():
 
 
 async def main():
-    logger.info(f"Starting Shepherd {__version__} ({PLATFORM_NAME})...")
+    logger.info(f"Starting Shephrd {__version__} ({PLATFORM_NAME})...")
     if WEBHOOK_SOCKET:
         check_private_folder(os.path.dirname(WEBHOOK_SOCKET))
     stop = asyncio.Event()
@@ -158,14 +158,14 @@ async def main():
     await site.start()
     if WEBHOOK_SOCKET:
         os.chmod(WEBHOOK_SOCKET, 0o600)
-    logger.info(f"Shepherd Webhook listening on {WEBHOOK_SOCKET or f'http://127.0.0.1:{WEBHOOK_PORT}/webhook'}")
+    logger.info(f"Shephrd Webhook listening on {WEBHOOK_SOCKET or f'http://127.0.0.1:{WEBHOOK_PORT}/webhook'}")
 
     try:
         sync_task = asyncio.create_task(background_sync_loop(stop))
         prune_task = asyncio.create_task(media_prune_loop(stop))
         await stop.wait()
         prune_task.cancel()
-        logger.info("Shutting down Shepherd daemon...")
+        logger.info("Shutting down Shephrd daemon...")
         # Let the current tick finish so a delivered message is always recorded as sent
         await asyncio.wait([sync_task], timeout=20)
         sync_task.cancel()

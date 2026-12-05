@@ -44,7 +44,7 @@ def extract_desktop_prompt(raw_output: str) -> str | None:
 
 
 def extract_question_dialog(raw_output: str) -> str:
-    """The end of a screen showing a dialog Shepherd cannot parse, without the box rules."""
+    """The end of a screen showing a dialog Shephrd cannot parse, without the box rules."""
     lines = [
         l.strip() for l in strip_terminal_escapes(raw_output or "").splitlines()
         if l.strip() and not set(l.strip()) <= set("─━▔╌")
@@ -172,7 +172,7 @@ def extract_latest_response(raw_output: str) -> str:
     return trimmed if trimmed else ""
 
 
-# --- Answers read from the screen, for agents without a log Shepherd can read ---
+# --- Answers read from the screen, for agents without a log Shephrd can read ---
 
 _BORDER_CHARS = "┃│║╹╻▏▕▌▐"
 _CHROME_CHARS = set(_BORDER_CHARS + "▀▄█■─━═╭╮╰╯┌┐└┘├┤┬┴┼╌╍▔▁╴╶ \t")

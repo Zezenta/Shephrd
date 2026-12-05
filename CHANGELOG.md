@@ -8,6 +8,8 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 First public release.
 
+Shephrd was called Shepherd during development. Old installs keep working: `SHEPHERD_*` variables are still read, and `./onboard.py` (or the installer) moves the old services, settings and data to the new names.
+
 ### Platforms
 - WhatsApp: a community with one group per agent, through a bundled bridge (Baileys) over private Unix sockets.
 - Telegram (beta): a group with one topic per agent, by long polling.
@@ -26,8 +28,8 @@ First public release.
 
 ### Setup and operation
 - One-line installer and guided setup (`./onboard.py`), `--check` and `--uninstall`.
-- Commands: `/stop`, `/status`, `/history`, `/git`, `/diff`, `/read`, `/sh`, `/keys`, `/mute`, `/list`… `SHEPHERD_DISABLED_COMMANDS` turns any of them off.
-- Received media deleted after 7 days (`SHEPHERD_MEDIA_RETENTION_DAYS`); state kept in `~/.local/share/shepherd`.
+- Commands: `/stop`, `/status`, `/history`, `/git`, `/diff`, `/read`, `/sh`, `/keys`, `/mute`, `/list`… `SHEPHRD_DISABLED_COMMANDS` turns any of them off.
+- Received media deleted after 7 days (`SHEPHRD_MEDIA_RETENTION_DAYS`); state kept in `~/.local/share/shephrd`.
 
-[Unreleased]: https://github.com/Zezenta/herdr-whatsapp/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/Zezenta/herdr-whatsapp/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Zezenta/Shephrd/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Zezenta/Shephrd/releases/tag/v0.1.0

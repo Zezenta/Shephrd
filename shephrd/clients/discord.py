@@ -14,14 +14,14 @@ import time
 
 import aiohttp
 
-from shepherd.chat_format import whatsapp_to_discord
-from shepherd.clients.base import ChatClient, SendStatus, surely_not_sent
-from shepherd.config import DISCORD_API_URL, MEDIA_DIR
-from shepherd.utils import chunk_markdown
+from shephrd.chat_format import whatsapp_to_discord
+from shephrd.clients.base import ChatClient, SendStatus, surely_not_sent
+from shephrd.config import DISCORD_API_URL, MEDIA_DIR
+from shephrd.utils import chunk_markdown
 
-logger = logging.getLogger("shepherd.clients.discord")
+logger = logging.getLogger("shephrd.clients.discord")
 
-USER_AGENT = "DiscordBot (https://github.com/Zezenta/herdr-whatsapp, 1.0)"
+USER_AGENT = "DiscordBot (https://github.com/Zezenta/Shephrd, 0.1)"
 MAX_MESSAGE_CHARS = 2000
 CHUNK_CHARS = 1900  # room for the closing of a code block
 MAX_CHANNEL_NAME = 100
@@ -278,7 +278,7 @@ class DiscordClient(ChatClient):
         await ws.send_json({"op": 2, "d": {
             "token": self.token,
             "intents": INTENTS,
-            "properties": {"os": "linux", "browser": "shepherd", "device": "shepherd"},
+            "properties": {"os": "linux", "browser": "shephrd", "device": "shephrd"},
         }})
 
     async def _dispatch(self, event: str | None, data: dict):

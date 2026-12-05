@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Shepherd WhatsApp Bridge (based on the Hermes Agent bridge, MIT)
+ * Shephrd WhatsApp Bridge (based on the Hermes Agent bridge, MIT)
  *
  * Standalone Node.js process that connects to WhatsApp via Baileys
- * and exposes HTTP endpoints for Shepherd.
+ * and exposes HTTP endpoints for Shephrd.
  *
  * Endpoints:
  *   GET  /messages       - Long-poll for new incoming messages
@@ -16,7 +16,7 @@
  *   GET  /health         - Health check
  *
  * Usage:
- *   node bridge.js --socket ~/.local/share/shepherd/run/bridge.sock --session ~/.local/share/shepherd/whatsapp-session --mode bot
+ *   node bridge.js --socket ~/.local/share/shephrd/run/bridge.sock --session ~/.local/share/shephrd/whatsapp-session --mode bot
  */
 
 import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestWaWebVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser } from '@whiskeysockets/baileys';
@@ -89,16 +89,24 @@ const SEND_READ_RECEIPTS =
 const PORT = parseInt(getArg('port', '3000'), 10);
 // Unix socket to listen on instead of a port, so other local users cannot connect.
 const SOCKET_PATH = getArg('socket', '');
-const SHEPHERD_DATA_DIR = path.join(process.env.HOME || '~', '.local', 'share', 'shepherd');
-const SESSION_DIR = getArg('session', path.join(SHEPHERD_DATA_DIR, 'whatsapp-session'));
+// Versions before the rename used ~/.local/share/shepherd and SHEPHERD_* variables
+const OLD_DATA_DIR = path.join(process.env.HOME || '~', '.local', 'share', 'shepherd');
+const NEW_DATA_DIR = path.join(process.env.HOME || '~', '.local', 'share', 'shephrd');
+const SHEPHRD_DATA_DIR = !existsSync(NEW_DATA_DIR) && existsSync(OLD_DATA_DIR) ? OLD_DATA_DIR : NEW_DATA_DIR;
+for (const [key, value] of Object.entries(process.env)) {
+  if (key.startsWith('SHEPHERD_') && process.env['SHEPHRD_' + key.slice(9)] === undefined) {
+    process.env['SHEPHRD_' + key.slice(9)] = value;
+  }
+}
+const SESSION_DIR = getArg('session', path.join(SHEPHRD_DATA_DIR, 'whatsapp-session'));
 // Where received media is stored. The HERMES_* names are still read, for setups made
 // before the bridge was renamed.
-const IMAGE_CACHE_DIR = process.env.SHEPHERD_IMAGE_CACHE_DIR || process.env.HERMES_IMAGE_CACHE_DIR
-  || path.join(SHEPHERD_DATA_DIR, 'cache', 'images');
-const DOCUMENT_CACHE_DIR = process.env.SHEPHERD_DOCUMENT_CACHE_DIR || process.env.HERMES_DOCUMENT_CACHE_DIR
-  || path.join(SHEPHERD_DATA_DIR, 'cache', 'documents');
-const AUDIO_CACHE_DIR = process.env.SHEPHERD_AUDIO_CACHE_DIR || process.env.HERMES_AUDIO_CACHE_DIR
-  || path.join(SHEPHERD_DATA_DIR, 'cache', 'audio');
+const IMAGE_CACHE_DIR = process.env.SHEPHRD_IMAGE_CACHE_DIR || process.env.HERMES_IMAGE_CACHE_DIR
+  || path.join(SHEPHRD_DATA_DIR, 'cache', 'images');
+const DOCUMENT_CACHE_DIR = process.env.SHEPHRD_DOCUMENT_CACHE_DIR || process.env.HERMES_DOCUMENT_CACHE_DIR
+  || path.join(SHEPHRD_DATA_DIR, 'cache', 'documents');
+const AUDIO_CACHE_DIR = process.env.SHEPHRD_AUDIO_CACHE_DIR || process.env.HERMES_AUDIO_CACHE_DIR
+  || path.join(SHEPHRD_DATA_DIR, 'cache', 'audio');
 
 // Self-hash of this script file, reported in /health: tells whether a running bridge
 // predates the bridge.js on disk (after an update) and needs a restart.
@@ -388,18 +396,18 @@ function rememberSentId(id) {
 
 let sock = null;
 let connectionState = 'disconnected';
-let shepherdWebhookUrl = process.env.SHEPHERD_WEBHOOK_URL || null;
-let shepherdSocketPath = null;
+let shephrdWebhookUrl = process.env.SHEPHRD_WEBHOOK_URL || null;
+let shephrdSocketPath = null;
 
-// Posts an event to Shepherd, over its Unix socket if it registered one.
-function postToShepherd(event, timeoutMs) {
+// Posts an event to Shephrd, over its Unix socket if it registered one.
+function postToShephrd(event, timeoutMs) {
   return new Promise((resolve, reject) => {
     const body = JSON.stringify(event);
-    const req = http.request(shepherdWebhookUrl, {
+    const req = http.request(shephrdWebhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
       signal: AbortSignal.timeout(timeoutMs),
-      ...(shepherdSocketPath ? { socketPath: shepherdSocketPath } : {}),
+      ...(shephrdSocketPath ? { socketPath: shephrdSocketPath } : {}),
     }, (res) => {
       let text = '';
       res.setEncoding('utf8');
@@ -437,7 +445,7 @@ async function startSocket() {
     auth: state,
     logger,
     printQRInTerminal: false,
-    browser: [process.env.WHATSAPP_DEVICE_NAME || 'Shepherd', 'Chrome', '120.0'],
+    browser: [process.env.WHATSAPP_DEVICE_NAME || 'Shephrd', 'Chrome', '120.0'],
     syncFullHistory: false,
     markOnlineOnConnect: false,
     // Required for Baileys 7.x: without this, incoming messages that need
@@ -790,12 +798,12 @@ async function startSocket() {
       }
 
       messageStore.remember(msg);
-      if (shepherdWebhookUrl && event.isGroup) {
+      if (shephrdWebhookUrl && event.isGroup) {
         try {
-          const hookData = await postToShepherd(event, 4000);
+          const hookData = await postToShephrd(event, 4000);
           if (hookData && hookData.handled) {
             emitDebugEvent({
-              stage: 'shepherd_handled',
+              stage: 'shephrd_handled',
               chatId: redactWhatsAppId(chatId),
               senderId: redactWhatsAppId(senderId),
             });
@@ -967,7 +975,7 @@ app.post('/send-media', async (req, res) => {
           // as video/mp4.
           let tmpGifMp4 = null;
           try {
-            tmpGifMp4 = path.join(tmpdir(), `shepherd_gif_${randomBytes(6).toString('hex')}.mp4`);
+            tmpGifMp4 = path.join(tmpdir(), `shephrd_gif_${randomBytes(6).toString('hex')}.mp4`);
             execFileSync(
               'ffmpeg',
               ['-y', '-i', filePath, '-movflags', 'faststart', '-pix_fmt', 'yuv420p', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', tmpGifMp4],
@@ -1001,7 +1009,7 @@ app.post('/send-media', async (req, res) => {
         const needsConversion = !['ogg', 'opus'].includes(ext);
         let tmpPath = null;
         if (needsConversion) {
-          tmpPath = path.join(tmpdir(), `shepherd_voice_${randomBytes(6).toString('hex')}.ogg`);
+          tmpPath = path.join(tmpdir(), `shephrd_voice_${randomBytes(6).toString('hex')}.ogg`);
           try {
             execFileSync(
               'ffmpeg',
@@ -1160,11 +1168,12 @@ app.get('/health', (req, res) => {
   });
 });
 
-// Shepherd integration endpoints
-app.post('/shepherd/webhook', (req, res) => {
-  shepherdWebhookUrl = req.body.url || null;
-  shepherdSocketPath = req.body.socketPath || null;
-  res.json({ success: true, webhook: shepherdWebhookUrl });
+// Shephrd integration endpoints
+// /shepherd/webhook: the name before the rename
+app.post(['/shephrd/webhook', '/shepherd/webhook'], (req, res) => {
+  shephrdWebhookUrl = req.body.url || null;
+  shephrdSocketPath = req.body.socketPath || null;
+  res.json({ success: true, webhook: shephrdWebhookUrl });
 });
 
 // LID of a phone number. Group messages may carry the LID instead of the phone.

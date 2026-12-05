@@ -1,7 +1,7 @@
 """
-Local Whisper transcription, run as a separate process by shepherd.transcription.
+Local Whisper transcription, run as a separate process by shephrd.transcription.
 
-Usage: python -m shepherd.transcribe_worker <audio> <model> <language or ''> <prompt or ''>
+Usage: python -m shephrd.transcribe_worker <audio> <model> <language or ''> <prompt or ''>
 Prints {"text": ...} as JSON. A separate process keeps the model's memory out of the
 daemon and lets a stuck transcription be killed. Only models already on disk are used.
 """

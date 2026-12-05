@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from shepherd.transcription import Transcriber, Transcript, TranscriptionError
+from shephrd.transcription import Transcriber, Transcript, TranscriptionError
 from tests.test_reliability import _Case
 
 
@@ -103,7 +103,7 @@ class TestProviders(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(form["file"], b"OggS-data")
 
     async def test_assemblyai_uploads_then_waits(self):
-        with mock.patch("shepherd.transcription.asyncio.sleep", AsyncMock()):
+        with mock.patch("shephrd.transcription.asyncio.sleep", AsyncMock()):
             await self.make(["assemblyai"]).transcribe(self.path)
         names = [s[0] for s in self.seen]
         self.assertEqual(names, ["aai-upload", "aai-job", "aai-poll", "aai-poll"])
@@ -197,7 +197,7 @@ class TestTranscriber(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.t.transcribe(self.path)).engine, "local:big")
 
     async def test_timeout_falls_back(self):
-        with mock.patch("shepherd.transcription.STT_TIMEOUT_SECONDS", 0.0001):
+        with mock.patch("shephrd.transcription.STT_TIMEOUT_SECONDS", 0.0001):
             self.assertEqual((await self.t.transcribe(self.path)).engine, "local:big")
 
     async def test_no_key_never_contacts_openai(self):
@@ -207,7 +207,7 @@ class TestTranscriber(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requests, [])
 
     async def test_oversized_file_goes_local(self):
-        with mock.patch("shepherd.transcription.MAX_UPLOAD_BYTES", 3):
+        with mock.patch("shephrd.transcription.MAX_UPLOAD_BYTES", 3):
             self.assertEqual((await self.t.transcribe(self.path)).engine, "local:big")
         self.assertEqual(self.requests, [])
 
@@ -231,7 +231,7 @@ class TestTranscriber(unittest.IsolatedAsyncioTestCase):
             async def spawn(*args, **kw):
                 procs.append(await real(sys.executable, "-c", code, **kw))
                 return procs[-1]
-            return mock.patch("shepherd.transcription.asyncio.create_subprocess_exec", spawn)
+            return mock.patch("shephrd.transcription.asyncio.create_subprocess_exec", spawn)
 
         t = self.make("")
         with run("print('noise'); print('{\"text\": \" hola \"}')"):
@@ -239,7 +239,7 @@ class TestTranscriber(unittest.IsolatedAsyncioTestCase):
         with run("raise SystemExit('boom')"):
             with self.assertRaisesRegex(TranscriptionError, "boom"):
                 await t._local(self.path, "m")
-        with run("import time; time.sleep(60)"), mock.patch("shepherd.transcription.STT_LOCAL_TIMEOUT_SECONDS", 0.2):
+        with run("import time; time.sleep(60)"), mock.patch("shephrd.transcription.STT_LOCAL_TIMEOUT_SECONDS", 0.2):
             with self.assertRaises(asyncio.TimeoutError):
                 await t._local(self.path, "m")
         self.assertIsNotNone(procs[-1].returncode, "worker left running")
@@ -262,7 +262,7 @@ class TestVoiceMessages(_Case):
         self.coord.herdr.prompt_agent.assert_awaited_once_with("w1:p1", "corre los tests")
         self.assertEqual(self.sent, ["🎙️ _openai_\ncorre los tests"])
         await self.sync([{"id": "u1", "role": "user", "text": "corre los tests",
-                          "hash": __import__("shepherd.utils").utils.norm_hash("corre los tests")}])
+                          "hash": __import__("shephrd.utils").utils.norm_hash("corre los tests")}])
         self.assertEqual(len(self.sent), 1)
 
     async def test_spoken_word_is_never_a_command(self):

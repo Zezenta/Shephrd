@@ -4,27 +4,27 @@ Thanks for helping. Issues and pull requests are welcome: bugs, support for anot
 
 ## Before you start
 
-- **Bugs**: open an issue with the template. Include `./onboard.py --check`, your platform, the agent and the relevant part of `journalctl --user -u shepherd`. Remove phone numbers, ids and tokens from logs before pasting them.
+- **Bugs**: open an issue with the template. Include `./onboard.py --check`, your platform, the agent and the relevant part of `journalctl --user -u shephrd`. Remove phone numbers, ids and tokens from logs before pasting them.
 - **Security problems**: never in a public issue. See [SECURITY.md](SECURITY.md).
 - **Larger changes** (a new platform, a new kind of agent): open an issue first, so we agree on the approach before you write it.
 
 ## Development
 
 ```bash
-git clone https://github.com/Zezenta/herdr-whatsapp.git && cd herdr-whatsapp
+git clone https://github.com/Zezenta/Shephrd.git && cd Shephrd
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pyflakes
 .venv/bin/python -m unittest discover tests       # needs neither Herdr nor WhatsApp
-.venv/bin/python -m pyflakes shepherd onboard.py shepherd_daemon.py
+.venv/bin/python -m pyflakes shephrd onboard.py shephrd_daemon.py
 ```
 
-To run your copy against a real Herdr, stop the service (`systemctl --user stop shepherd`) and start `.venv/bin/python shepherd_daemon.py` from the folder.
+To run your copy against a real Herdr, stop the service (`systemctl --user stop shephrd`) and start `.venv/bin/python shephrd_daemon.py` from the folder.
 
 Where things are:
 
-- `shepherd/sync_groups.py`, `turns.py`, `inbound.py`, `dialog_flow.py`, `sync_history.py`: the parts of the coordinator.
-- `shepherd/parsers/history.py`: reading each agent's transcript. A new agent with a readable transcript starts here (add it to `_PARSERS` and `history_source_paths`).
-- `shepherd/clients/`: Herdr and the chat platforms. A new platform implements `ChatClient` from `clients/base.py` and delivers incoming messages in the shape the WhatsApp bridge uses.
-- `shepherd/dialogs.py`: reading permission, question and plan dialogs from the screen. Real screens are in `tests/fixtures/claude_dialogs/`.
+- `shephrd/sync_groups.py`, `turns.py`, `inbound.py`, `dialog_flow.py`, `sync_history.py`: the parts of the coordinator.
+- `shephrd/parsers/history.py`: reading each agent's transcript. A new agent with a readable transcript starts here (add it to `_PARSERS` and `history_source_paths`).
+- `shephrd/clients/`: Herdr and the chat platforms. A new platform implements `ChatClient` from `clients/base.py` and delivers incoming messages in the shape the WhatsApp bridge uses.
+- `shephrd/dialogs.py`: reading permission, question and plan dialogs from the screen. Real screens are in `tests/fixtures/claude_dialogs/`.
 - `bridge/`: the WhatsApp bridge (Node). Keep changes to it small and listed in `bridge/README.md`.
 
 ## Pull requests

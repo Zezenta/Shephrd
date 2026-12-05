@@ -8,12 +8,12 @@ import unittest
 from unittest import mock
 from unittest.mock import AsyncMock
 
-import shepherd.coordinator
-from shepherd.clients.herdr import DEFAULT_IMAGE_TEXT, HerdrClient, image_prompt_text
-from shepherd.images import image_caption, image_path, is_image_message
-from shepherd.parsers import history
-from shepherd.transcription import Transcript
-from shepherd.utils import norm_hash
+import shephrd.coordinator
+from shephrd.clients.herdr import DEFAULT_IMAGE_TEXT, HerdrClient, image_prompt_text
+from shephrd.images import image_caption, image_path, is_image_message
+from shephrd.parsers import history
+from shephrd.transcription import Transcript
+from shephrd.utils import norm_hash
 from tests.test_reliability import _Case
 from tests.helpers import patch_coordinator
 
@@ -193,7 +193,7 @@ class TestDeliveryPerAgent(unittest.IsolatedAsyncioTestCase):
         self.c.prompt_agent = prompt
 
     async def run_kind(self, kind, text):
-        with mock.patch("shepherd.clients.herdr.asyncio.sleep", AsyncMock()):
+        with mock.patch("shephrd.clients.herdr.asyncio.sleep", AsyncMock()):
             self.assertTrue(await self.c.prompt_agent_with_images("p", kind, ["/a.jpg", "/b.jpg"], text))
         return self.calls
 

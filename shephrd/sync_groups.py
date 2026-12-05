@@ -1,18 +1,18 @@
 """
 Finds the agents running in Herdr and gives each one its WhatsApp group.
 
-Part of ShepherdCoordinator, which brings these mixins together.
+Part of ShephrdCoordinator, which brings these mixins together.
 """
 
 import logging
 import os
 import time
 
-from shepherd.config import COMMUNITY_JID, IGNORED_CWDS, USER_PHONE, SESSION_WAIT_SECONDS
+from shephrd.config import COMMUNITY_JID, IGNORED_CWDS, USER_PHONE, SESSION_WAIT_SECONDS
 
-from shepherd.constants import SESSION_AGENT_KINDS
+from shephrd.constants import SESSION_AGENT_KINDS
 
-logger = logging.getLogger("shepherd.coordinator")
+logger = logging.getLogger("shephrd.coordinator")
 
 
 # Agent kinds Herdr detects, as shown in group names (others are capitalized)
@@ -332,7 +332,7 @@ class GroupSync:
                     if old_status == "offline":
                         await self.chat.send_message(
                             existing["group_jid"],
-                            f"🟢 *[Shepherd]* Agent reconnected in workspace *{ws_label}* (pane `{pane_id}`). Direct link active."
+                            f"🟢 *[Shephrd]* Agent reconnected in workspace *{ws_label}* (pane `{pane_id}`). Direct link active."
                         )
             else:
                 if not snapshot:
@@ -368,7 +368,7 @@ class GroupSync:
                 groups_res = await self.chat.get_groups()
                 if groups_res.get("success"):
                     for g_jid, g_info in groups_res.get("groups", {}).items():
-                        # Another Shepherd may use this WhatsApp account with its own community
+                        # Another Shephrd may use this WhatsApp account with its own community
                         if (
                             g_info.get("subject") == group_title
                             and g_info.get("linkedParent") == COMMUNITY_JID
@@ -413,7 +413,7 @@ class GroupSync:
 
                     await self.chat.send_message(
                         group_jid,
-                        f"🐑 *[Shepherd]* Direct line established with *{group_title}*.\n"
+                        f"🐑 *[Shephrd]* Direct line established with *{group_title}*.\n"
                         f"• Workspace: `{cwd}`\n"
                         f"• Pane: `{pane_id}`\n\n"
                         f"Messages sent here route directly to this agent. When you type on your computer, desktop prompts will appear with `[PROMPT]`."

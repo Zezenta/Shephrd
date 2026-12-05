@@ -3,10 +3,10 @@ import tempfile
 import unittest
 from unittest import mock
 
-import shepherd.coordinator
-from shepherd.coordinator import ShepherdCoordinator
+import shephrd.coordinator
+from shephrd.coordinator import ShephrdCoordinator
 from tests.helpers import patch_coordinator
-import shepherd.config
+import shephrd.config
 
 OWNER = "593999999999"
 _tmpdir = None
@@ -25,56 +25,56 @@ def tearDownModule():
     _tmpdir.cleanup()
 
 
-def make_coordinator() -> ShepherdCoordinator:
-    """Coordinator backed by a throwaway registry, never the live shepherd_registry.json."""
+def make_coordinator() -> ShephrdCoordinator:
+    """Coordinator backed by a throwaway registry, never the live shephrd_registry.json."""
     fd, path = tempfile.mkstemp(suffix=".json", dir=_tmpdir.name)
     os.close(fd)
     os.remove(path)
-    return ShepherdCoordinator(registry_file=path)
+    return ShephrdCoordinator(registry_file=path)
 
 
 class TestCoordinatorCommands(unittest.TestCase):
     def test_parse_command_slash(self):
-        cmd, args = ShepherdCoordinator.parse_command("/stop")
+        cmd, args = ShephrdCoordinator.parse_command("/stop")
         self.assertEqual(cmd, "stop")
         self.assertEqual(args, [])
 
-        cmd, args = ShepherdCoordinator.parse_command("/history 10")
+        cmd, args = ShephrdCoordinator.parse_command("/history 10")
         self.assertEqual(cmd, "history")
         self.assertEqual(args, ["10"])
 
     def test_parse_command_dash_and_exclamation(self):
-        cmd, args = ShepherdCoordinator.parse_command("-quit")
+        cmd, args = ShephrdCoordinator.parse_command("-quit")
         self.assertEqual(cmd, "quit")
         self.assertEqual(args, [])
 
-        cmd, args = ShepherdCoordinator.parse_command("!clear")
+        cmd, args = ShephrdCoordinator.parse_command("!clear")
         self.assertEqual(cmd, "clear")
         self.assertEqual(args, [])
 
     def test_parse_command_bare_words(self):
-        self.assertEqual(ShepherdCoordinator.parse_command("status"), ("status", []))
-        self.assertEqual(ShepherdCoordinator.parse_command("ping"), ("ping", []))
-        self.assertEqual(ShepherdCoordinator.parse_command("help"), ("help", []))
-        self.assertEqual(ShepherdCoordinator.parse_command("clear"), ("clear", []))
-        self.assertEqual(ShepherdCoordinator.parse_command("stop"), ("stop", []))
+        self.assertEqual(ShephrdCoordinator.parse_command("status"), ("status", []))
+        self.assertEqual(ShephrdCoordinator.parse_command("ping"), ("ping", []))
+        self.assertEqual(ShephrdCoordinator.parse_command("help"), ("help", []))
+        self.assertEqual(ShephrdCoordinator.parse_command("clear"), ("clear", []))
+        self.assertEqual(ShephrdCoordinator.parse_command("stop"), ("stop", []))
 
     def test_parse_command_developer_tools(self):
-        self.assertEqual(ShepherdCoordinator.parse_command("/git"), ("git", []))
-        self.assertEqual(ShepherdCoordinator.parse_command("/diff"), ("diff", []))
-        self.assertEqual(ShepherdCoordinator.parse_command("-read README.md"), ("read", ["README.md"]))
-        self.assertEqual(ShepherdCoordinator.parse_command("!cat shepherd/config.py"), ("cat", ["shepherd/config.py"]))
-        self.assertEqual(ShepherdCoordinator.parse_command("cwd"), ("cwd", []))
-        self.assertEqual(ShepherdCoordinator.parse_command("/prune 48"), ("prune", ["48"]))
-        self.assertEqual(ShepherdCoordinator.parse_command("metrics"), ("metrics", []))
-        self.assertEqual(ShepherdCoordinator.parse_command("/logs 50"), ("logs", ["50"]))
-        self.assertEqual(ShepherdCoordinator.parse_command("log"), ("log", []))
-        self.assertEqual(ShepherdCoordinator.parse_command("/mute"), ("mute", []))
-        self.assertEqual(ShepherdCoordinator.parse_command("!unmute"), ("unmute", []))
-        self.assertEqual(ShepherdCoordinator.parse_command("/mode compact"), ("mode", ["compact"]))
-        self.assertEqual(ShepherdCoordinator.parse_command("-mode full"), ("mode", ["full"]))
-        self.assertEqual(ShepherdCoordinator.parse_command("/sh pytest"), ("sh", ["pytest"]))
-        self.assertEqual(ShepherdCoordinator.parse_command("/run git status"), ("run", ["git", "status"]))
+        self.assertEqual(ShephrdCoordinator.parse_command("/git"), ("git", []))
+        self.assertEqual(ShephrdCoordinator.parse_command("/diff"), ("diff", []))
+        self.assertEqual(ShephrdCoordinator.parse_command("-read README.md"), ("read", ["README.md"]))
+        self.assertEqual(ShephrdCoordinator.parse_command("!cat shephrd/config.py"), ("cat", ["shephrd/config.py"]))
+        self.assertEqual(ShephrdCoordinator.parse_command("cwd"), ("cwd", []))
+        self.assertEqual(ShephrdCoordinator.parse_command("/prune 48"), ("prune", ["48"]))
+        self.assertEqual(ShephrdCoordinator.parse_command("metrics"), ("metrics", []))
+        self.assertEqual(ShephrdCoordinator.parse_command("/logs 50"), ("logs", ["50"]))
+        self.assertEqual(ShephrdCoordinator.parse_command("log"), ("log", []))
+        self.assertEqual(ShephrdCoordinator.parse_command("/mute"), ("mute", []))
+        self.assertEqual(ShephrdCoordinator.parse_command("!unmute"), ("unmute", []))
+        self.assertEqual(ShephrdCoordinator.parse_command("/mode compact"), ("mode", ["compact"]))
+        self.assertEqual(ShephrdCoordinator.parse_command("-mode full"), ("mode", ["full"]))
+        self.assertEqual(ShephrdCoordinator.parse_command("/sh pytest"), ("sh", ["pytest"]))
+        self.assertEqual(ShephrdCoordinator.parse_command("/run git status"), ("run", ["git", "status"]))
 
     def test_get_metrics(self):
         coordinator = make_coordinator()
@@ -86,9 +86,9 @@ class TestCoordinatorCommands(unittest.TestCase):
         self.assertIn("bridge_connected", m)
 
     def test_parse_command_not_command(self):
-        self.assertIsNone(ShepherdCoordinator.parse_command("Can you fix this bug?"))
-        self.assertIsNone(ShepherdCoordinator.parse_command("Please run pytest on tests"))
-        self.assertIsNone(ShepherdCoordinator.parse_command(""))
+        self.assertIsNone(ShephrdCoordinator.parse_command("Can you fix this bug?"))
+        self.assertIsNone(ShephrdCoordinator.parse_command("Please run pytest on tests"))
+        self.assertIsNone(ShephrdCoordinator.parse_command(""))
 
 
 class TestCoordinatorRoutingSafeguards(unittest.IsolatedAsyncioTestCase):
@@ -470,7 +470,7 @@ class TestCoordinatorMultiAgentAndTabs(unittest.IsolatedAsyncioTestCase):
                 "groups": {
                     "claimed_group@g.us": {
                         "subject": "📁 workspace · Tab 2 (Agy)",
-                        "linkedParent": shepherd.config.COMMUNITY_JID,
+                        "linkedParent": shephrd.config.COMMUNITY_JID,
                     }
                 }
             }

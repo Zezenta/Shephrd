@@ -10,8 +10,8 @@ import unittest
 from unittest import mock
 from unittest.mock import AsyncMock
 
-import shepherd.coordinator
-from shepherd.dialogs import (
+import shephrd.coordinator
+from shephrd.dialogs import (
     Answer,
     describe_tool_use,
     format_dialog,
@@ -19,7 +19,7 @@ from shepherd.dialogs import (
     parse_dialog,
     plan_answer_keys,
 )
-from shepherd.parsers import history
+from shephrd.parsers import history
 from tests.test_reliability import _Case
 from tests.helpers import patch_coordinator
 
@@ -241,7 +241,7 @@ class TestToolContext(unittest.TestCase):
         self.assertIn("*Do you want to create saludo.py?*", create)
 
     def test_tool_matches(self):
-        from shepherd.dialogs import tool_matches
+        from shephrd.dialogs import tool_matches
 
         bash, edit = {"name": "Bash"}, {"name": "Edit"}
         self.assertTrue(tool_matches(dialog("perm_bash"), bash))
@@ -256,7 +256,7 @@ class TestToolContext(unittest.TestCase):
         self.assertFalse(tool_matches(dialog("perm_bash"), None))
 
     def test_pick_among_parallel_calls(self):
-        from shepherd.dialogs import pick_tool_use
+        from shephrd.dialogs import pick_tool_use
 
         write = {"id": "w", "name": "Write", "input": {"file_path": "/p/saludo.py"}}
         bash = {"id": "b", "name": "Bash", "input": {"command": "touch prueba_bash.txt"}}
@@ -278,7 +278,7 @@ class TestToolContext(unittest.TestCase):
         self.assertIn("=====", text)
 
     def test_answer_label(self):
-        from shepherd.dialogs import answer_label
+        from shephrd.dialogs import answer_label
 
         self.assertEqual(answer_label(dialog("ask_single"), Answer([4], "Kotlin")), "Kotlin")
         self.assertEqual(answer_label(dialog("perm_bash"), Answer([4], "usa b")), "No: usa b")
@@ -309,7 +309,7 @@ class TestToolContext(unittest.TestCase):
 
 class TestHerdrDialogClient(unittest.IsolatedAsyncioTestCase):
     async def test_read_screen_ignores_cli_errors(self):
-        from shepherd.clients.herdr import HerdrClient
+        from shephrd.clients.herdr import HerdrClient
 
         c = HerdrClient("/nope")
         c._run_cli = AsyncMock(return_value=(0, '{"error":{"code":"agent_not_idle"}}', ""))
@@ -320,7 +320,7 @@ class TestHerdrDialogClient(unittest.IsolatedAsyncioTestCase):
         c._run_cli.assert_awaited_with("agent", "read", "w1:p1", "--source", "visible")
 
     async def test_key_steps_go_one_at_a_time(self):
-        import shepherd.clients.herdr as herdr_mod
+        import shephrd.clients.herdr as herdr_mod
 
         c = herdr_mod.HerdrClient("/nope")
         calls = []
@@ -451,7 +451,7 @@ class TestDialogFlow(_Case):
         await self.show()
         await self.coord.handle_message(self.wa("/status"))
         self.assertEqual(self.steps, [])
-        self.assertIn("Shepherd Status", self.sent[-1])
+        self.assertIn("Shephrd Status", self.sent[-1])
 
     async def test_prompt_never_lands_in_a_dialog_herdr_calls_idle(self):
         self.live["agent_status"] = "idle"
@@ -467,7 +467,7 @@ class TestDialogFlow(_Case):
         self.coord.herdr.prompt_agent.assert_awaited_once_with("w1:p1", "añade tests")
 
     async def test_voice_note_answers_too(self):
-        from shepherd.transcription import Transcript
+        from shephrd.transcription import Transcript
 
         await self.show()
         self.coord.transcriber.transcribe = AsyncMock(return_value=Transcript("Sí.", "openai"))

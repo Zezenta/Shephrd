@@ -1,14 +1,14 @@
 """
 Choice dialogs (permissions, questions, plans) shown in the chat and answered from it.
 
-Part of ShepherdCoordinator, which brings these mixins together.
+Part of ShephrdCoordinator, which brings these mixins together.
 """
 
 import asyncio
 import logging
 import time
 
-from shepherd.dialogs import (
+from shephrd.dialogs import (
     Dialog,
     answer_hint,
     answer_label,
@@ -18,12 +18,12 @@ from shepherd.dialogs import (
     pick_tool_use,
     plan_answer_keys,
 )
-from shepherd.parsers.history import get_claude_pending_tool_uses, get_claude_plan
-from shepherd.parsers.terminal import extract_question_dialog
+from shephrd.parsers.history import get_claude_pending_tool_uses, get_claude_plan
+from shephrd.parsers.terminal import extract_question_dialog
 
-from shepherd.constants import DIALOG_SETTLE_SECONDS, DIALOG_CONTEXT_WAIT_SECONDS
+from shephrd.constants import DIALOG_SETTLE_SECONDS, DIALOG_CONTEXT_WAIT_SECONDS
 
-logger = logging.getLogger("shepherd.coordinator")
+logger = logging.getLogger("shephrd.coordinator")
 
 
 class DialogFlow:
@@ -74,7 +74,7 @@ class DialogFlow:
             self._dialogs.pop(group_jid, None)
             self._dialog_first_seen.pop(group_jid, None)
         if not dialog and first:
-            # Not a list of choices Shepherd understands: show the screen as it is
+            # Not a list of choices Shephrd understands: show the screen as it is
             screen = await self.herdr.read_screen(pane_id)
             logger.info(f"Pane '{pane_id}' blocked on an unrecognized dialog; sending its screen ({group_jid})")
             await self._reply(
@@ -97,21 +97,21 @@ class DialogFlow:
                 self._dialogs[chat_id] = sig
                 await self._reply(
                     chat_id,
-                    "⚠️ *[Shepherd]* The agent is asking something else now, so your message was not used. "
+                    "⚠️ *[Shephrd]* The agent is asking something else now, so your message was not used. "
                     "Answer this:\n\n" + format_dialog(dialog, tool_use),
                 )
                 return True
 
             answer = parse_answer(body, dialog)
             if isinstance(answer, str):
-                await self.chat.send_message(chat_id, f"⚠️ *[Shepherd]* {answer}\n\n{answer_hint(dialog)}")
+                await self.chat.send_message(chat_id, f"⚠️ *[Shephrd]* {answer}\n\n{answer_hint(dialog)}")
                 return True
 
             steps = plan_answer_keys(dialog, answer, agent_kind)
             logger.info(f"Answering {dialog.kind} dialog in pane '{pane_id}' with {answer.choices}: {steps}")
             if not await self.herdr.run_key_steps(pane_id, steps):
                 await self.chat.send_message(
-                    chat_id, f"❌ *[Shepherd]* Could not send the answer to pane `{pane_id}`. Try again or use `/keys`."
+                    chat_id, f"❌ *[Shephrd]* Could not send the answer to pane `{pane_id}`. Try again or use `/keys`."
                 )
                 return True
 
@@ -124,7 +124,7 @@ class DialogFlow:
             entry["turn_started_at"] = time.time()
             entry["last_typing_sent"] = time.time()
             self.registry.save()
-            await self.chat.send_message(chat_id, f"✅ *[Shepherd]* Answered: *{answer_label(dialog, answer)}*")
+            await self.chat.send_message(chat_id, f"✅ *[Shephrd]* Answered: *{answer_label(dialog, answer)}*")
             self._spawn(self.chat.send_typing(chat_id, "composing"))
 
             # A dialog still showing the same choices did not take the answer
@@ -135,7 +135,7 @@ class DialogFlow:
             ):
                 await self._reply(
                     chat_id,
-                    "⚠️ *[Shepherd]* The dialog did not change; the answer may not have registered. "
+                    "⚠️ *[Shephrd]* The dialog did not change; the answer may not have registered. "
                     "It is still waiting:\n\n" + format_dialog(after, after_tool),
                 )
             else:

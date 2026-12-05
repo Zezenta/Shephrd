@@ -5,13 +5,13 @@ Registry persistence layer for mapping Herdr agents to WhatsApp community groups
 import json
 import logging
 import os
-from shepherd.config import COMMUNITY_JID
-from shepherd.utils import append_synced_ids
+from shephrd.config import COMMUNITY_JID
+from shephrd.utils import append_synced_ids
 
-logger = logging.getLogger("shepherd.registry")
+logger = logging.getLogger("shephrd.registry")
 
 
-class ShepherdRegistry:
+class ShephrdRegistry:
     def __init__(self, filepath: str):
         self.filepath = filepath
         self._last_saved: str | None = None

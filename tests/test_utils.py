@@ -1,6 +1,6 @@
 import os
 import unittest
-from shepherd.utils import norm_hash, chunk_markdown, append_synced_ids
+from shephrd.utils import norm_hash, chunk_markdown, append_synced_ids
 
 
 class TestUtils(unittest.TestCase):
@@ -55,7 +55,7 @@ class TestStateAndMedia(unittest.TestCase):
     def test_old_media_is_deleted_and_the_rest_kept(self):
         import tempfile
         import time
-        from shepherd.utils import prune_old_files
+        from shephrd.utils import prune_old_files
         with tempfile.TemporaryDirectory() as d:
             old, new, sub = (os.path.join(d, n) for n in ("old.ogg", "new.jpg", "sub"))
             for path in (old, new):
@@ -70,16 +70,35 @@ class TestStateAndMedia(unittest.TestCase):
     def test_registry_moves_out_of_the_code_folder_once(self):
         import tempfile
         from unittest import mock
-        import shepherd.config as config
+        import shephrd.config as config
         with tempfile.TemporaryDirectory() as d:
-            legacy, new = os.path.join(d, "shepherd_registry.json"), os.path.join(d, "data", "registry.json")
+            legacy, new = os.path.join(d, "shephrd_registry.json"), os.path.join(d, "data", "registry.json")
             with open(legacy, "w") as f:
                 f.write("{}")
             with mock.patch.multiple(config, LEGACY_REGISTRY_FILE=legacy, REGISTRY_FILE=new, DEFAULT_REGISTRY_FILE=new), \
-                    mock.patch.dict(os.environ, {"SHEPHERD_REGISTRY_FILE": ""}):
+                    mock.patch.dict(os.environ, {"SHEPHRD_REGISTRY_FILE": ""}):
                 self.assertEqual(config.migrate_legacy_registry(), new)
                 self.assertFalse(os.path.exists(legacy))
                 self.assertEqual(oct(os.stat(new).st_mode & 0o777), "0o600")
                 with open(legacy, "w") as f:
                     f.write("{}")
                 self.assertIsNone(config.migrate_legacy_registry())  # the new one is never replaced
+
+
+class TestOldNames(unittest.TestCase):
+    def test_old_variables_and_paths_still_work(self):
+        import tempfile
+        from unittest import mock
+        import shephrd.config as config
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"SHEPHERD_ALIAS_TEST": "1555", "SHEPHRD_ALIAS_TEST2": "telegram",
+                                             "SHEPHERD_ALIAS_TEST2": "discord"}):
+            config._alias_old_names()
+            self.assertEqual(os.environ["SHEPHRD_ALIAS_TEST"], "1555")
+            self.assertEqual(os.environ["SHEPHRD_ALIAS_TEST2"], "telegram")  # the new name wins
+            new, old = os.path.join(d, "new"), os.path.join(d, "old")
+            self.assertEqual(config._path("SHEPHRD_X_TEST", new, old), new)
+            os.mkdir(old)
+            self.assertEqual(config._path("SHEPHRD_X_TEST", new, old), old)
+            os.mkdir(new)
+            self.assertEqual(config._path("SHEPHRD_X_TEST", new, old), new)

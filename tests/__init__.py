@@ -1,8 +1,8 @@
 """
-Unit test suite for Shepherd.
+Unit test suite for Shephrd.
 """
 
-from shepherd.clients.herdr import HerdrClient
+from shephrd.clients.herdr import HerdrClient
 
 
 async def _no_herdr(self, *args, **kwargs):

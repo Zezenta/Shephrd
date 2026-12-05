@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
 
-logger = logging.getLogger("shepherd.clients")
+logger = logging.getLogger("shephrd.clients")
 
 
 class SendStatus(Enum):
@@ -37,7 +37,7 @@ class ChunksResult:
 
 
 # Receives an incoming message as the WhatsApp bridge describes it:
-# {chatId, senderId, body, mediaType, mediaUrls, mime}. Returns whether Shepherd owns it.
+# {chatId, senderId, body, mediaType, mediaUrls, mime}. Returns whether Shephrd owns it.
 MessageHandler = Callable[[dict], bool]
 
 
@@ -106,7 +106,7 @@ class ChatClient:
         try:
             return bool(self.on_message(data))
         except Exception:
-            logger.exception("Error handing an incoming message to Shepherd")
+            logger.exception("Error handing an incoming message to Shephrd")
             return False
 
 

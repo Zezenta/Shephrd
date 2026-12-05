@@ -1,5 +1,5 @@
 """
-WhatsApp command handlers (/status, /git, /sh...) mixed into ShepherdCoordinator.
+WhatsApp command handlers (/status, /git, /sh...) mixed into ShephrdCoordinator.
 
 To add a command, write a method decorated with @command("name", "alias").
 """
@@ -9,12 +9,12 @@ import logging
 import os
 import signal
 
-from shepherd.config import LOG_FILE
-from shepherd.parsers.history import fetch_recent_history, has_transcript
-from shepherd.wa_format import markdown_to_whatsapp
-from shepherd.parsers.terminal import extract_latest_response
+from shephrd.config import LOG_FILE
+from shephrd.parsers.history import fetch_recent_history, has_transcript
+from shephrd.wa_format import markdown_to_whatsapp
+from shephrd.parsers.terminal import extract_latest_response
 
-logger = logging.getLogger("shepherd.commands")
+logger = logging.getLogger("shephrd.commands")
 
 # Command name -> name of the CommandHandlers method that runs it
 COMMAND_METHODS: dict[str, str] = {}
@@ -30,8 +30,8 @@ def command(*names: str):
 
 
 def disabled_methods() -> set[str]:
-    """Handlers turned off with SHEPHERD_DISABLED_COMMANDS (a command and all its aliases)."""
-    from shepherd import config
+    """Handlers turned off with SHEPHRD_DISABLED_COMMANDS (a command and all its aliases)."""
+    from shephrd import config
 
     return {COMMAND_METHODS[c] for c in config.DISABLED_COMMANDS if c in COMMAND_METHODS}
 
@@ -42,7 +42,7 @@ def disabled_names() -> list[str]:
 
 
 class CommandHandlers:
-    """Handlers for every command Shepherd runs itself.
+    """Handlers for every command Shephrd runs itself.
 
     Expects the host class to provide `herdr`, `chat`, `registry`, `_spawn`,
     `_reply` and `get_metrics`.
@@ -52,7 +52,7 @@ class CommandHandlers:
         if COMMAND_METHODS[cmd] in disabled_methods():
             # Answered here, never passed on: the agent must not run it either
             await self.chat.send_message(
-                chat_id, f"🚫 *[Shepherd]* `/{cmd}` is turned off on this machine (SHEPHERD_DISABLED_COMMANDS)."
+                chat_id, f"🚫 *[Shephrd]* `/{cmd}` is turned off on this machine (SHEPHRD_DISABLED_COMMANDS)."
             )
             return
         await getattr(self, COMMAND_METHODS[cmd])(chat_id, entry, cmd, args)
@@ -68,11 +68,11 @@ class CommandHandlers:
         self.registry.save()
         self._spawn(self.chat.send_typing(chat_id, "paused"))
         if sent:
-            reply = f"🛑 *[Shepherd]* Interrupt signal (`Ctrl+C`) sent to agent pane `{target_pane}`."
+            reply = f"🛑 *[Shephrd]* Interrupt signal (`Ctrl+C`) sent to agent pane `{target_pane}`."
         elif target_pane:
-            reply = f"❌ *[Shepherd]* Could not send `Ctrl+C` to agent pane `{target_pane}`."
+            reply = f"❌ *[Shephrd]* Could not send `Ctrl+C` to agent pane `{target_pane}`."
         else:
-            reply = "⚠️ *[Shepherd]* This agent is offline; there is nothing to interrupt."
+            reply = "⚠️ *[Shephrd]* This agent is offline; there is nothing to interrupt."
         await self.chat.send_message(chat_id, reply)
 
     @command("clear", "reset")
@@ -86,7 +86,7 @@ class CommandHandlers:
         self._spawn(self.chat.send_typing(chat_id, "paused"))
         await self.chat.send_message(
             chat_id,
-            f"🧹 *[Shepherd]* State reset for pane `{target_pane}`. In-flight flags and typing status cleared."
+            f"🧹 *[Shephrd]* State reset for pane `{target_pane}`. In-flight flags and typing status cleared."
         )
 
     @command("history")
@@ -104,7 +104,7 @@ class CommandHandlers:
             last = entry.get("last_sent_response")
             await self._reply(
                 chat_id,
-                "📜 *[Shepherd]* This agent's history cannot be read, only its screen."
+                "📜 *[Shephrd]* This agent's history cannot be read, only its screen."
                 + (f"\n\n🤖 *Last answer*:\n{last[:1500]}" if last else ""),
             )
             return
@@ -112,7 +112,7 @@ class CommandHandlers:
             self.herdr, agent_kind, session_id, target_pane, extract_latest_response, limit=limit
         )
         if not history:
-            await self.chat.send_message(chat_id, "📜 *[Shepherd]* No recent history found for this session.")
+            await self.chat.send_message(chat_id, "📜 *[Shephrd]* No recent history found for this session.")
         else:
             lines = [f"📜 *[Recent History ({len(history)} messages)]*"]
             for msg in history:
@@ -129,17 +129,17 @@ class CommandHandlers:
     async def _cmd_keys(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         target_pane = entry.get("active_pane_id")
         if not args:
-            await self.chat.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/keys <key>` (e.g. `/keys C-c` or `/ctrl c`)")
+            await self.chat.send_message(chat_id, "⚠️ *[Shephrd]* Usage: `/keys <key>` (e.g. `/keys C-c` or `/ctrl c`)")
             return
         if not target_pane:
-            await self.chat.send_message(chat_id, "⚠️ *[Shepherd]* This agent is offline; keys were not sent.")
+            await self.chat.send_message(chat_id, "⚠️ *[Shephrd]* This agent is offline; keys were not sent.")
             return
         keys = [f"C-{args[0]}"] if cmd == "ctrl" and len(args) == 1 and len(args[0]) == 1 else args
         shown = " ".join(keys)
         if await self.herdr.send_keys_agent(target_pane, *keys):
-            reply = f"⌨️ *[Shepherd]* Sent key(s) `{shown}` to agent pane `{target_pane}`."
+            reply = f"⌨️ *[Shephrd]* Sent key(s) `{shown}` to agent pane `{target_pane}`."
         else:
-            reply = f"❌ *[Shepherd]* Could not send key(s) `{shown}` to agent pane `{target_pane}`."
+            reply = f"❌ *[Shephrd]* Could not send key(s) `{shown}` to agent pane `{target_pane}`."
         await self.chat.send_message(chat_id, reply)
 
     @command("status")
@@ -155,7 +155,7 @@ class CommandHandlers:
         muted_str = "Yes 🔕" if entry.get("muted") else "No 🔔"
         mode_str = entry.get("notification_mode", "full")
         msg = (
-            f"📊 *[Shepherd Status]*\n"
+            f"📊 *[Shephrd Status]*\n"
             f"• *Workspace:* {ws_name}\n"
             f"• *Agent:* {agent_kind}\n"
             f"• *Pane:* `{target_pane}`\n"
@@ -175,7 +175,7 @@ class CommandHandlers:
         self.registry.save()
         await self.chat.send_message(
             chat_id,
-            "🔕 *[Shepherd]* Agent muted. Turn broadcasts paused. You will still receive [Approval Needed] prompts."
+            "🔕 *[Shephrd]* Agent muted. Turn broadcasts paused. You will still receive [Approval Needed] prompts."
         )
 
     @command("unmute")
@@ -184,7 +184,7 @@ class CommandHandlers:
         self.registry.save()
         await self.chat.send_message(
             chat_id,
-            "🔔 *[Shepherd]* Agent unmuted. Normal message broadcasts resumed."
+            "🔔 *[Shephrd]* Agent unmuted. Normal message broadcasts resumed."
         )
 
     @command("mode")
@@ -197,26 +197,26 @@ class CommandHandlers:
             if new_mode == "compact":
                 await self.chat.send_message(
                     chat_id,
-                    "🎛️ *[Shepherd Mode]* Notification mode set to *compact* (desktop prompt echoes disabled; only final turn completions will be sent)."
+                    "🎛️ *[Shephrd Mode]* Notification mode set to *compact* (desktop prompt echoes disabled; only final turn completions will be sent)."
                 )
             else:
                 await self.chat.send_message(
                     chat_id,
-                    "🎛️ *[Shepherd Mode]* Notification mode set to *full* (all desktop prompts and turn completions will be sent)."
+                    "🎛️ *[Shephrd Mode]* Notification mode set to *full* (all desktop prompts and turn completions will be sent)."
                 )
         else:
             await self.chat.send_message(
                 chat_id,
-                f"🎛️ *[Shepherd Mode]* Current mode: *{current_mode}*. Usage: `/mode compact` or `/mode full`."
+                f"🎛️ *[Shephrd Mode]* Current mode: *{current_mode}*. Usage: `/mode compact` or `/mode full`."
             )
 
     @command("list", "agents")
     async def _cmd_list(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         agents = await self.herdr.list_agents()
         if agents is None:
-            await self.chat.send_message(chat_id, "⚠️ *[Shepherd]* Herdr is not responding.")
+            await self.chat.send_message(chat_id, "⚠️ *[Shephrd]* Herdr is not responding.")
         elif not agents:
-            await self.chat.send_message(chat_id, "📋 *[Shepherd]* No active Herdr agents detected.")
+            await self.chat.send_message(chat_id, "📋 *[Shephrd]* No active Herdr agents detected.")
         else:
             lines = ["📋 *[Active Herdr Agents]*"]
             for a in agents:
@@ -231,7 +231,7 @@ class CommandHandlers:
     async def _cmd_git(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         cwd = entry.get("cwd") or os.getcwd()
         if not os.path.exists(cwd):
-            await self.chat.send_message(chat_id, f"⚠️ *[Shepherd]* Working directory `{cwd}` does not exist.")
+            await self.chat.send_message(chat_id, f"⚠️ *[Shephrd]* Working directory `{cwd}` does not exist.")
             return
 
         subcmd = ["status", "-s"]
@@ -262,12 +262,12 @@ class CommandHandlers:
     @command("read", "cat")
     async def _cmd_read(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         if not args:
-            await self.chat.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/read <filename>` (e.g. `/read README.md`)")
+            await self.chat.send_message(chat_id, "⚠️ *[Shephrd]* Usage: `/read <filename>` (e.g. `/read README.md`)")
             return
 
         cwd = entry.get("cwd")
         if not cwd or not os.path.isdir(cwd):
-            await self.chat.send_message(chat_id, f"⚠️ *[Shepherd]* Working directory `{cwd}` does not exist.")
+            await self.chat.send_message(chat_id, f"⚠️ *[Shephrd]* Working directory `{cwd}` does not exist.")
             return
         rel_path = " ".join(args).strip()
         root = os.path.realpath(cwd)
@@ -275,12 +275,12 @@ class CommandHandlers:
         # Only files inside the agent's workspace (symlinks resolved) can be read
         if os.path.commonpath([root, target_path]) != root:
             await self.chat.send_message(
-                chat_id, f"⛔ *[Shepherd]* `{rel_path}` is outside the workspace `{cwd}`."
+                chat_id, f"⛔ *[Shephrd]* `{rel_path}` is outside the workspace `{cwd}`."
             )
             return
 
         if not os.path.exists(target_path):
-            await self.chat.send_message(chat_id, f"❌ *[Shepherd]* File not found: `{rel_path}`")
+            await self.chat.send_message(chat_id, f"❌ *[Shephrd]* File not found: `{rel_path}`")
             return
 
         if os.path.isdir(target_path):
@@ -320,14 +320,14 @@ class CommandHandlers:
         pruned = self.registry.prune_stale_agents(max_offline_hours=hours)
         await self.chat.send_message(
             chat_id,
-            f"🧹 *[Shepherd Prune]* Removed {pruned} stale offline agent session(s) (inactive > {hours:.1f}h)."
+            f"🧹 *[Shephrd Prune]* Removed {pruned} stale offline agent session(s) (inactive > {hours:.1f}h)."
         )
 
     @command("metrics")
     async def _cmd_metrics(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         m = self.get_metrics()
         msg = (
-            f"📈 *[Shepherd Metrics]*\n"
+            f"📈 *[Shephrd Metrics]*\n"
             f"• *Version:* {m['version']}\n"
             f"• *Status:* {m['status']}\n"
             f"• *Herdr:* {'connected' if m['herdr_connected'] else 'not responding'}\n"
@@ -356,7 +356,7 @@ class CommandHandlers:
         if not log_lines:
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    "journalctl", "--user", "-u", "shepherd.service", "-n", str(limit), "--no-pager",
+                    "journalctl", "--user", "-u", "shephrd.service", "-n", str(limit), "--no-pager",
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
@@ -368,30 +368,30 @@ class CommandHandlers:
                 pass
 
         if not log_lines:
-            await self.chat.send_message(chat_id, "📜 *[Shepherd Logs]* No log entries available.")
+            await self.chat.send_message(chat_id, "📜 *[Shephrd Logs]* No log entries available.")
         else:
             joined = "\n".join(log_lines)
             if len(joined) > 3500:
                 joined = joined[-3500:]
             await self.chat.send_message(
                 chat_id,
-                f"📜 *[Shepherd Daemon Logs (last {len(log_lines)} lines)]*\n```\n{joined}\n```"
+                f"📜 *[Shephrd Daemon Logs (last {len(log_lines)} lines)]*\n```\n{joined}\n```"
             )
 
     @command("ping")
     async def _cmd_ping(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
-        await self.chat.send_message(chat_id, "🏓 *[Shepherd]* Pong! Daemon & bridge connection alive.")
+        await self.chat.send_message(chat_id, "🏓 *[Shephrd]* Pong! Daemon & bridge connection alive.")
 
     @command("sh", "run", "exec")
     async def _cmd_sh(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         if not args:
-            await self.chat.send_message(chat_id, "⚠️ *[Shepherd]* Usage: `/sh <command>` (e.g. `/sh pytest` or `/sh git log -n 3`)")
+            await self.chat.send_message(chat_id, "⚠️ *[Shephrd]* Usage: `/sh <command>` (e.g. `/sh pytest` or `/sh git log -n 3`)")
             return
 
         cmd_str = " ".join(args).strip()
         cwd = entry.get("cwd") or os.getcwd()
         if not os.path.exists(cwd):
-            await self.chat.send_message(chat_id, f"⚠️ *[Shepherd]* Working directory `{cwd}` does not exist.")
+            await self.chat.send_message(chat_id, f"⚠️ *[Shephrd]* Working directory `{cwd}` does not exist.")
             return
 
         logger.info(f"Executing remote shell command in {cwd}: {cmd_str}")
@@ -440,7 +440,7 @@ class CommandHandlers:
     @command("help")
     async def _cmd_help(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         msg = (
-            "ℹ️ *[Shepherd Commands]*\n\n"
+            "ℹ️ *[Shephrd Commands]*\n\n"
             "• `/stop` or `/quit`: interrupt the agent (Ctrl+C).\n"
             "• `/clear`: reset the typing state and waiting flags.\n"
             "• `/status`: agent state, pane, mode and session.\n"
@@ -460,7 +460,7 @@ class CommandHandlers:
             "• `/help`: this message.\n\n"
             "_(The prefixes `-` and `!` work too, as in `-git` or `!read`. Without a prefix only one-word "
             "messages are commands, like `status`, `git` or `clear`, plus `history 5` / `logs 50`.)_\n\n"
-            "• `//command`: sends `/command` to the agent instead of Shepherd (e.g. `//clear` for Claude).\n\n"
+            "• `//command`: sends `/command` to the agent instead of Shephrd (e.g. `//clear` for Claude).\n\n"
             "🖼️ Images are grouped for a few seconds and attached to the agent in one message, together with "
             "the text or voice note you send next. `/stop` and `/clear` drop the pending ones.\n\n"
             "🎙️ Voice notes are transcribed and sent as a prompt (never as a command).\n\n"

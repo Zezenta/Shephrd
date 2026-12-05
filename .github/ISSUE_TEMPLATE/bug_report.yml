@@ -37,10 +37,10 @@ body:
     id: logs
     attributes:
       label: Log
-      description: The relevant lines of `journalctl --user -u shepherd` (or `/logs 50` in the chat).
+      description: The relevant lines of `journalctl --user -u shephrd` (or `/logs 50` in the chat).
       render: text
   - type: input
     id: versions
     attributes:
-      label: Shepherd, Herdr and OS versions
-      placeholder: Shepherd 0.1.0 (git describe), Herdr 0.9.5, Ubuntu 24.04
+      label: Shephrd, Herdr and OS versions
+      placeholder: Shephrd 0.1.0 (git describe), Herdr 0.9.5, Ubuntu 24.04

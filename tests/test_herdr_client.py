@@ -1,5 +1,5 @@
 import unittest
-from shepherd.clients.herdr import HerdrClient
+from shephrd.clients.herdr import HerdrClient
 
 
 class TestHerdrClient(unittest.IsolatedAsyncioTestCase):

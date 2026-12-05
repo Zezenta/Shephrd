@@ -7,11 +7,11 @@ import unittest
 from unittest import mock
 from unittest.mock import AsyncMock
 
-import shepherd.coordinator
-from shepherd.clients.whatsapp import WhatsAppClient
-from shepherd.coordinator import ShepherdCoordinator, generate_agent_group_title
-from shepherd.registry import ShepherdRegistry
-from shepherd.utils import chunk_markdown, norm_hash
+import shephrd.coordinator
+from shephrd.clients.whatsapp import WhatsAppClient
+from shephrd.coordinator import ShephrdCoordinator, generate_agent_group_title
+from shephrd.registry import ShephrdRegistry
+from shephrd.utils import chunk_markdown, norm_hash
 from tests.helpers import patch_coordinator
 
 OWNER = "593999999999"
@@ -24,7 +24,7 @@ def _msg(msg_id, role, text):
 class _CoordinatorCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.coord = ShepherdCoordinator(registry_file=os.path.join(self.tmp.name, "reg.json"))
+        self.coord = ShephrdCoordinator(registry_file=os.path.join(self.tmp.name, "reg.json"))
         self.sent = []
 
         async def send(jid, text, retries=2):
@@ -62,21 +62,21 @@ class TestCommandParsing(unittest.TestCase):
             "- fix the bug\n- add tests",
             "/ not a command",
         ]:
-            self.assertIsNone(ShepherdCoordinator.parse_command(prompt), prompt)
+            self.assertIsNone(ShephrdCoordinator.parse_command(prompt), prompt)
 
     def test_single_word_and_numeric_bare_commands_still_work(self):
-        self.assertEqual(ShepherdCoordinator.parse_command("Status"), ("status", []))
-        self.assertEqual(ShepherdCoordinator.parse_command("history 5"), ("history", ["5"]))
-        self.assertEqual(ShepherdCoordinator.parse_command("logs 50"), ("logs", ["50"]))
+        self.assertEqual(ShephrdCoordinator.parse_command("Status"), ("status", []))
+        self.assertEqual(ShephrdCoordinator.parse_command("history 5"), ("history", ["5"]))
+        self.assertEqual(ShephrdCoordinator.parse_command("logs 50"), ("logs", ["50"]))
 
     def test_free_form_commands_need_prefix(self):
-        self.assertIsNone(ShepherdCoordinator.parse_command("sh ls"))
-        self.assertEqual(ShepherdCoordinator.parse_command("/sh ls -la"), ("sh", ["ls", "-la"]))
-        self.assertEqual(ShepherdCoordinator.parse_command("!read a.txt"), ("read", ["a.txt"]))
+        self.assertIsNone(ShephrdCoordinator.parse_command("sh ls"))
+        self.assertEqual(ShephrdCoordinator.parse_command("/sh ls -la"), ("sh", ["ls", "-la"]))
+        self.assertEqual(ShephrdCoordinator.parse_command("!read a.txt"), ("read", ["a.txt"]))
 
     def test_unknown_slash_commands_go_to_agent(self):
-        self.assertIsNone(ShepherdCoordinator.parse_command("/compact"))
-        self.assertIsNone(ShepherdCoordinator.parse_command("/model opus"))
+        self.assertIsNone(ShephrdCoordinator.parse_command("/compact"))
+        self.assertIsNone(ShephrdCoordinator.parse_command("/model opus"))
 
 
 class TestIncomingMessages(_CoordinatorCase):
@@ -259,6 +259,13 @@ class TestBridgeClient(unittest.IsolatedAsyncioTestCase):
         with mock.patch("asyncio.sleep", AsyncMock()):
             self.assertTrue(await c.send_message("g", "hi"))
 
+    async def test_webhook_falls_back_to_a_bridge_from_before_the_rename(self):
+        c = WhatsAppClient("http://x")
+        c._post_json = AsyncMock(side_effect=[{"error": "HTTP 404: no", "status": 404}, {"success": True}])
+        self.assertTrue(await c.register_webhook("http://127.0.0.1:3150/webhook"))
+        self.assertEqual([call.args[0] for call in c._post_json.await_args_list],
+                         ["/shephrd/webhook", "/shepherd/webhook"])
+
 
 class TestChunking(unittest.TestCase):
     def test_split_on_fence_line_does_not_duplicate_fence(self):
@@ -278,7 +285,7 @@ class TestRegistrySave(unittest.TestCase):
     def test_unchanged_data_is_not_rewritten(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "r.json")
-            reg = ShepherdRegistry(path)
+            reg = ShephrdRegistry(path)
             reg.save()
             first = os.stat(path).st_mtime_ns
             os.utime(path, ns=(first - 10**9, first - 10**9))

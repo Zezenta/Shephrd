@@ -1,4 +1,4 @@
-"""The bridge and Shepherd can talk over private Unix sockets instead of ports."""
+"""The bridge and Shephrd can talk over private Unix sockets instead of ports."""
 
 import os
 import tempfile
@@ -8,10 +8,10 @@ from unittest import mock
 from aiohttp import web
 
 import onboard
-import shepherd.clients.whatsapp
-from shepherd.clients.whatsapp import WhatsAppClient
-from shepherd.registry import ShepherdRegistry
-from shepherd.utils import check_private_folder
+import shephrd.clients.whatsapp
+from shephrd.clients.whatsapp import WhatsAppClient
+from shephrd.registry import ShephrdRegistry
+from shephrd.utils import check_private_folder
 
 
 class TestUnixSockets(unittest.IsolatedAsyncioTestCase):
@@ -28,7 +28,7 @@ class TestUnixSockets(unittest.IsolatedAsyncioTestCase):
             return web.json_response({"success": True})
 
         app = web.Application()
-        app.router.add_post("/shepherd/webhook", hook)
+        app.router.add_post("/shephrd/webhook", hook)
         runner = web.AppRunner(app)
         await runner.setup()
         self.addAsyncCleanup(runner.cleanup)
@@ -36,7 +36,7 @@ class TestUnixSockets(unittest.IsolatedAsyncioTestCase):
         await web.UnixSite(runner, path).start()
         client = WhatsAppClient(f"unix:{path}")
         self.addAsyncCleanup(client.close)
-        with mock.patch.object(shepherd.clients.whatsapp, "WEBHOOK_SOCKET", "/x/s.sock"):
+        with mock.patch.object(shephrd.clients.whatsapp, "WEBHOOK_SOCKET", "/x/s.sock"):
             self.assertTrue(await client.register_webhook("http://localhost/webhook"))
         self.assertEqual(seen, [{"url": "http://localhost/webhook", "socketPath": "/x/s.sock"}])
 
@@ -54,7 +54,7 @@ class TestUnixSockets(unittest.IsolatedAsyncioTestCase):
 
     def test_registry_is_private(self):
         path = os.path.join(self.tmp, "r.json")
-        ShepherdRegistry(path).save()
+        ShephrdRegistry(path).save()
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
     def test_onboard_call_reports_a_missing_socket(self):

@@ -1,7 +1,7 @@
 """
-WhatsApp formatting (what Shepherd writes) to the formatting of Telegram and Discord.
+WhatsApp formatting (what Shephrd writes) to the formatting of Telegram and Discord.
 
-Shepherd turns the agents' Markdown into WhatsApp formatting first (shepherd/wa_format.py),
+Shephrd turns the agents' Markdown into WhatsApp formatting first (shephrd/wa_format.py),
 so this only has to map *bold*, _italic_, ~strike~, `code` and ``` blocks ```.
 """
 

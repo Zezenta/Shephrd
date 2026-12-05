@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 
-logger = logging.getLogger("shepherd.clients.herdr")
+logger = logging.getLogger("shephrd.clients.herdr")
 
 # A session snapshot with many workspaces easily exceeds asyncio's 64 KiB line limit
 SOCKET_READ_LIMIT = 16 * 1024 * 1024
@@ -44,7 +44,7 @@ class HerdrClient:
     def __init__(self, sock_path: str):
         self.sock_path = sock_path
 
-    async def send_socket_request(self, method: str, params: dict, req_id: str = "shepherd_req") -> dict:
+    async def send_socket_request(self, method: str, params: dict, req_id: str = "shephrd_req") -> dict:
         try:
             reader, writer = await asyncio.open_unix_connection(self.sock_path, limit=SOCKET_READ_LIMIT)
         except (FileNotFoundError, ConnectionRefusedError, OSError) as e:

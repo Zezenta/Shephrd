@@ -4,10 +4,10 @@ import time
 
 import aiohttp
 
-from shepherd.clients.base import ChatClient, ChunksResult, SendStatus
-from shepherd.config import WEBHOOK_SOCKET
+from shephrd.clients.base import ChatClient, ChunksResult, SendStatus
+from shephrd.config import WEBHOOK_SOCKET
 
-logger = logging.getLogger("shepherd.clients.whatsapp")
+logger = logging.getLogger("shephrd.clients.whatsapp")
 
 # The bridge gives up on a send after 60s. Waiting longer than that gets a definite
 # answer instead of a local timeout that leaves the outcome unknown.
@@ -86,7 +86,10 @@ class WhatsAppClient(ChatClient):
         body = {"url": url}
         if WEBHOOK_SOCKET:
             body["socketPath"] = WEBHOOK_SOCKET
-        res = await self._post_json("/shepherd/webhook", body)
+        res = await self._post_json("/shephrd/webhook", body)
+        if res.get("status") == 404:
+            # A bridge from before the rename
+            res = await self._post_json("/shepherd/webhook", body)
         return res.get("success", False)
 
     async def create_community_group(self, subject: str, participants: list[str], community_jid: str) -> dict:

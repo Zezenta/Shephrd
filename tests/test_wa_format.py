@@ -1,7 +1,7 @@
 import unittest
 
-from shepherd.dialogs import Dialog, Option, answer_label, format_dialog, Answer
-from shepherd.wa_format import markdown_to_whatsapp as wa
+from shephrd.dialogs import Dialog, Option, answer_label, format_dialog, Answer
+from shephrd.wa_format import markdown_to_whatsapp as wa
 
 
 class TestMarkdownToWhatsApp(unittest.TestCase):

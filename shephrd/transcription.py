@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import aiohttp
 
-from shepherd.config import (
+from shephrd.config import (
     OPENAI_API_KEY,
     OPENAI_BASE_URL,
     PROJECT_ROOT,
@@ -29,7 +29,7 @@ from shepherd.config import (
     stt_model,
 )
 
-logger = logging.getLogger("shepherd.transcription")
+logger = logging.getLogger("shephrd.transcription")
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # OpenAI's and Groq's limit; the smallest of the providers
 OPENAI_EXTENSIONS = {".flac", ".mp3", ".mp4", ".mpeg", ".mpga", ".m4a", ".ogg", ".wav", ".webm"}
@@ -263,7 +263,7 @@ class Transcriber:
 
     async def _local(self, path: str, model: str) -> str:
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", "shepherd.transcribe_worker", path, model, STT_LANGUAGE, STT_PROMPT,
+            sys.executable, "-m", "shephrd.transcribe_worker", path, model, STT_LANGUAGE, STT_PROMPT,
             cwd=PROJECT_ROOT,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,

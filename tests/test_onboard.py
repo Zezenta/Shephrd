@@ -33,14 +33,14 @@ class TestOnboard(unittest.TestCase):
                 onboard.pair("593991234567")
 
     def test_foreign_units_block_the_setup(self):
-        (self.tmp / onboard.SHEPHERD_UNIT).write_text("[Unit]\n")
+        (self.tmp / onboard.SHEPHRD_UNIT).write_text("[Unit]\n")
         (self.tmp / onboard.BRIDGE_UNIT).write_text(onboard.MARKER + "\n")
         with mock.patch.object(onboard, "UNIT_DIR", self.tmp), \
                 mock.patch.object(onboard, "run_quiet", return_value=(0, "")):
-            self.assertEqual(onboard.foreign_units(), [onboard.SHEPHERD_UNIT])
+            self.assertEqual(onboard.foreign_units(), [onboard.SHEPHRD_UNIT])
 
     def test_existing_community_is_never_taken_without_asking(self):
-        groups = {"other@g.us": {"subject": "Shepherd", "isCommunity": True}}
+        groups = {"other@g.us": {"subject": "Shephrd", "isCommunity": True}}
         calls = []
 
         def call(sock, path, body=None, timeout=60):
@@ -50,9 +50,9 @@ class TestOnboard(unittest.TestCase):
             return {"success": True, "community": {"id": "new@g.us"}}
 
         with mock.patch.object(onboard, "call", call), mock.patch("builtins.print"), \
-                mock.patch("builtins.input", side_effect=["", "Shepherd VPS"]):
-            self.assertEqual(onboard.ensure_community("Shepherd"), ("new@g.us", "Shepherd VPS"))
-        self.assertEqual(calls, ["Shepherd VPS"])
+                mock.patch("builtins.input", side_effect=["", "Shephrd VPS"]):
+            self.assertEqual(onboard.ensure_community("Shephrd"), ("new@g.us", "Shephrd VPS"))
+        self.assertEqual(calls, ["Shephrd VPS"])
 
     def test_community_with_lost_answer_is_found(self):
         lists = iter([{}, {"new@g.us": {"subject": "S", "isCommunity": True}}])
@@ -77,32 +77,32 @@ if __name__ == "__main__":
 
 
 class TestVoiceProviders(unittest.TestCase):
-    def test_onboarding_offers_the_providers_shepherd_knows(self):
+    def test_onboarding_offers_the_providers_shephrd_knows(self):
         import onboard
-        from shepherd.transcription import NAMES
+        from shephrd.transcription import NAMES
         self.assertEqual(onboard.VOICE_PROVIDERS, NAMES)
 
 
 class TestChatPlatforms(unittest.TestCase):
     def test_telegram_and_discord_need_no_bridge(self):
         units = onboard.unit_texts("/usr/bin", "telegram")
-        self.assertEqual(list(units), [onboard.SHEPHERD_UNIT])
-        self.assertNotIn(onboard.BRIDGE_UNIT, units[onboard.SHEPHERD_UNIT])
-        self.assertIn("Telegram", units[onboard.SHEPHERD_UNIT])
+        self.assertEqual(list(units), [onboard.SHEPHRD_UNIT])
+        self.assertNotIn(onboard.BRIDGE_UNIT, units[onboard.SHEPHRD_UNIT])
+        self.assertIn("Telegram", units[onboard.SHEPHRD_UNIT])
         whatsapp = onboard.unit_texts("/usr/bin", "whatsapp")
-        self.assertIn(f"Wants={onboard.BRIDGE_UNIT}", whatsapp[onboard.SHEPHERD_UNIT])
+        self.assertIn(f"Wants={onboard.BRIDGE_UNIT}", whatsapp[onboard.SHEPHRD_UNIT])
 
-    def test_telegram_group_is_found_by_a_shepherd_message(self):
+    def test_telegram_group_is_found_by_a_shephrd_message(self):
         answers = {
             "getMe": [{"ok": True, "result": {"id": 9, "username": "my_bot"}}],
             "getUpdates": [
                 {"ok": True, "result": [
                     {"update_id": 1, "message": {"text": "hola", "chat": {"id": -5}, "from": {"id": 1}}},
-                    {"update_id": 2, "message": {"text": "/shepherd", "chat": {"id": -7, "is_forum": False},
+                    {"update_id": 2, "message": {"text": "/shephrd", "chat": {"id": -7, "is_forum": False},
                                                  "from": {"id": 42}}},
                 ]},
                 {"ok": True, "result": [
-                    {"update_id": 3, "message": {"text": "/shepherd@my_bot", "chat": {"id": -100, "is_forum": True,
+                    {"update_id": 3, "message": {"text": "/shephrd@my_bot", "chat": {"id": -100, "is_forum": True,
                                                  "title": "Agents"}, "from": {"id": 42, "first_name": "Me"}}},
                 ]},
                 {"ok": True, "result": []},
@@ -121,10 +121,10 @@ class TestChatPlatforms(unittest.TestCase):
                 mock.patch("builtins.print"):
             result = onboard.setup_telegram({})
         self.assertEqual(result, {
-            "SHEPHERD_PLATFORM": "telegram", "SHEPHERD_TELEGRAM_BOT_TOKEN": "123:tok",
-            "SHEPHERD_TELEGRAM_CHAT_ID": "-100", "SHEPHERD_TELEGRAM_USER_ID": "42",
+            "SHEPHRD_PLATFORM": "telegram", "SHEPHRD_TELEGRAM_BOT_TOKEN": "123:tok",
+            "SHEPHRD_TELEGRAM_CHAT_ID": "-100", "SHEPHRD_TELEGRAM_USER_ID": "42",
         })
-        # The /shepherd message is confirmed so Shepherd does not read it later
+        # The /shephrd message is confirmed so Shephrd does not read it later
         self.assertEqual(calls[-1], ("getUpdates", {"offset": 4, "timeout": 0}))
 
 
@@ -134,15 +134,15 @@ class TestUninstall(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
         self.units, self.config, self.data = self.home / "units", self.home / "config", self.home / "data"
-        for folder in (self.units, self.config, self.data / "run", self.home / ".cache" / "shepherd" / "media"):
+        for folder in (self.units, self.config, self.data / "run", self.home / ".cache" / "shephrd" / "media"):
             folder.mkdir(parents=True)
-        (self.units / onboard.SHEPHERD_UNIT).write_text(onboard.MARKER + "\n[Unit]\n")
+        (self.units / onboard.SHEPHRD_UNIT).write_text(onboard.MARKER + "\n[Unit]\n")
         (self.units / onboard.BRIDGE_UNIT).write_text("[Unit]\n")  # someone else's
-        for name in ("shepherd.env", "shepherd_webhook.token", "shepherd.log", "shepherd.log.1", "other.conf"):
+        for name in ("shephrd.env", "shephrd_webhook.token", "shephrd.log", "shephrd.log.1", "other.conf"):
             (self.config / name).write_text("x")
         self.patches = mock.patch.multiple(
-            onboard, UNIT_DIR=self.units, CONFIG_DIR=self.config, ENV_FILE=self.config / "shepherd.env",
-            BRIDGE_ENV_FILE=self.config / "shepherd-bridge.env", DATA_DIR=self.data, HOME=self.home,
+            onboard, UNIT_DIR=self.units, CONFIG_DIR=self.config, ENV_FILE=self.config / "shephrd.env",
+            BRIDGE_ENV_FILE=self.config / "shephrd-bridge.env", DATA_DIR=self.data, HOME=self.home,
             ROOT=self.home / "code")
         self.patches.start()
         self.addCleanup(self.patches.stop)
@@ -157,13 +157,43 @@ class TestUninstall(unittest.TestCase):
 
     def test_removes_only_its_own_service_and_asks_before_deleting_data(self):
         calls = self.run_uninstall(True, False)
-        self.assertIn(("systemctl", "--user", "disable", "--now", onboard.SHEPHERD_UNIT), calls)
-        self.assertFalse((self.units / onboard.SHEPHERD_UNIT).exists())
+        self.assertIn(("systemctl", "--user", "disable", "--now", onboard.SHEPHRD_UNIT), calls)
+        self.assertFalse((self.units / onboard.SHEPHRD_UNIT).exists())
         self.assertTrue((self.units / onboard.BRIDGE_UNIT).exists())
-        self.assertTrue((self.config / "shepherd.env").exists() and self.data.exists())
+        self.assertTrue((self.config / "shephrd.env").exists() and self.data.exists())
 
     def test_deletes_settings_and_data_when_confirmed(self):
         self.run_uninstall(True, True)
         self.assertEqual(sorted(p.name for p in self.config.iterdir()), ["other.conf"])
         self.assertFalse(self.data.exists())
-        self.assertFalse((self.home / ".cache" / "shepherd").exists())
+        self.assertFalse((self.home / ".cache" / "shephrd").exists())
+
+
+class TestRenameFromShepherd(unittest.TestCase):
+    def test_old_install_moves_to_the_new_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            config, units = home / ".config" / "herdr", home / "units"
+            old_data = home / ".local" / "share" / "shepherd"
+            for folder in (config, units, old_data / "run"):
+                folder.mkdir(parents=True)
+            (config / "shepherd.env").write_text(
+                "SHEPHERD_PLATFORM=whatsapp\nSHEPHERD_WEBHOOK_SOCKET=/h/.local/share/shepherd/run/shepherd.sock\n")
+            (old_data / "registry.json").write_text("{}")
+            (units / "shepherd.service").write_text(onboard.OLD_MARKER + "\n")
+            (units / "shepherd-bridge.service").write_text("[Unit]\n")  # not ours
+            calls = []
+            with mock.patch.multiple(
+                    onboard, HOME=home, CONFIG_DIR=config, UNIT_DIR=units, ENV_FILE=config / "shephrd.env",
+                    BRIDGE_ENV_FILE=config / "shephrd-bridge.env", DATA_DIR=home / ".local" / "share" / "shephrd",
+                    ROOT=home / "code"), \
+                    mock.patch.object(onboard, "run_quiet", lambda *c, **k: calls.append(c) or (0, "")), \
+                    mock.patch("builtins.print"):
+                self.assertTrue(onboard.migrate_old_install())
+                self.assertFalse(onboard.migrate_old_install())
+            self.assertEqual((config / "shephrd.env").read_text(),
+                             "SHEPHRD_PLATFORM=whatsapp\nSHEPHRD_WEBHOOK_SOCKET=/h/.local/share/shephrd/run/shephrd.sock\n")
+            self.assertTrue((home / ".local" / "share" / "shephrd" / "registry.json").exists())
+            self.assertFalse(old_data.exists() or (units / "shepherd.service").exists())
+            self.assertTrue((units / "shepherd-bridge.service").exists())
+            self.assertIn(("systemctl", "--user", "disable", "--now", "shepherd.service"), calls)

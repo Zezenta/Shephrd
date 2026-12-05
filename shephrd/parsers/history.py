@@ -9,10 +9,10 @@ import logging
 import os
 import re
 import sqlite3
-from shepherd.config import CLAUDE_PROJECTS_DIR
-from shepherd.utils import norm_hash
+from shephrd.config import CLAUDE_PROJECTS_DIR
+from shephrd.utils import norm_hash
 
-logger = logging.getLogger("shepherd.parsers.history")
+logger = logging.getLogger("shephrd.parsers.history")
 
 # Claude Code stores each session at <projects>/<encoded-cwd>/<session_id>.jsonl
 _claude_path_cache: dict[str, str] = {}
@@ -607,7 +607,7 @@ async def fetch_recent_history(
     if has_transcript(agent_kind, session_id):
         return get_session_history(agent_kind, session_id, limit=limit)
 
-    # No log Shepherd can read (no session, or an agent without a parser): read the screen
+    # No log Shephrd can read (no session, or an agent without a parser): read the screen
     if pane_id and herdr_client:
         try:
             output = await herdr_client.read_agent(pane_id, lines=120)

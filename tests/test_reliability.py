@@ -10,16 +10,16 @@ from unittest.mock import AsyncMock
 
 from aiohttp.test_utils import TestClient, TestServer
 
-import shepherd.config
-import shepherd.coordinator
-from shepherd.clients.herdr import HerdrClient
-from shepherd.clients.whatsapp import ChunksResult, SendStatus, WhatsAppClient
-from shepherd.commands import COMMAND_METHODS, CommandHandlers
-from shepherd.coordinator import ShepherdCoordinator
-from shepherd.utils import norm_hash
+import shephrd.config
+import shephrd.coordinator
+from shephrd.clients.herdr import HerdrClient
+from shephrd.clients.whatsapp import ChunksResult, SendStatus, WhatsAppClient
+from shephrd.commands import COMMAND_METHODS, CommandHandlers
+from shephrd.coordinator import ShephrdCoordinator
+from shephrd.utils import norm_hash
 from tests.helpers import patch_coordinator
-import shepherd.utils
-import shepherd.constants
+import shephrd.utils
+import shephrd.constants
 
 OWNER = "593999999999"
 
@@ -34,7 +34,7 @@ class _Case(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = tmp.name
-        self.coord = ShepherdCoordinator(registry_file=os.path.join(tmp.name, "reg.json"))
+        self.coord = ShephrdCoordinator(registry_file=os.path.join(tmp.name, "reg.json"))
         wa = self.coord.chat
         wa._min_send_interval = 0
         wa.send_typing = AsyncMock(return_value=True)
@@ -213,10 +213,10 @@ class TestDelivery(_Case):
 
     async def test_chunked_message_resumes_where_it_failed(self):
         text = "\n".join(f"line {i} " + "x" * 90 for i in range(100))
-        expected = shepherd.utils.chunk_markdown(text, max_chunk=shepherd.config.MAX_MESSAGE_CHUNK)
+        expected = shephrd.utils.chunk_markdown(text, max_chunk=shephrd.config.MAX_MESSAGE_CHUNK)
         self.assertGreater(len(expected), 2)
         self.outcomes = [SendStatus.SENT, SendStatus.NOT_SENT]
-        with mock.patch("shepherd.clients.whatsapp.asyncio.sleep", AsyncMock()):
+        with mock.patch("shephrd.clients.whatsapp.asyncio.sleep", AsyncMock()):
             await self.sync([_msg(1, text=text)])
             self.assertEqual(self.sent, expected[:1])
             self.coord._send_backoff.clear()
@@ -274,7 +274,7 @@ class TestCommands(_Case):
     def test_every_command_has_a_handler(self):
         for method in COMMAND_METHODS.values():
             self.assertTrue(asyncio.iscoroutinefunction(getattr(CommandHandlers, method)))
-        self.assertTrue(shepherd.constants.BARE_COMMANDS <= shepherd.constants.SHEPHERD_COMMANDS)
+        self.assertTrue(shephrd.constants.BARE_COMMANDS <= shephrd.constants.SHEPHRD_COMMANDS)
 
     async def test_every_command_answers(self):
         self.coord.herdr.send_keys_agent = AsyncMock(return_value=True)
@@ -283,15 +283,15 @@ class TestCommands(_Case):
         args = {"sh": "echo hi", "run": "echo hi", "exec": "echo hi", "keys": "Enter", "key": "Enter", "ctrl": "c", "raw": "x"}
         for name in COMMAND_METHODS:
             before = len(self.sent)
-            with mock.patch("shepherd.commands.LOG_FILE", __file__):
+            with mock.patch("shephrd.commands.LOG_FILE", __file__):
                 await self.coord.handle_message(self.wa(f"/{name} {args.get(name, '')}"))
             self.assertGreater(len(self.sent), before, name)
         self.coord.herdr.prompt_agent.assert_not_called()
 
     async def test_disabled_command_and_its_aliases_never_run(self):
-        import shepherd.config
+        import shephrd.config
         self.coord.herdr.prompt_agent = AsyncMock()
-        with mock.patch.object(shepherd.config, "DISABLED_COMMANDS", {"sh"}), \
+        with mock.patch.object(shephrd.config, "DISABLED_COMMANDS", {"sh"}), \
                 mock.patch("asyncio.create_subprocess_shell") as shell:
             for body in ("/sh touch x", "/run touch x", "!exec touch x"):
                 await self.coord.handle_message(self.wa(body))
@@ -330,25 +330,25 @@ class TestWebhookToken(unittest.TestCase):
     def test_token_is_generated_once_and_private(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "sub", "token")
-            with mock.patch.object(shepherd.config, "WEBHOOK_TOKEN_FILE", path), \
-                    mock.patch.object(shepherd.config, "_webhook_token", None), \
-                    mock.patch.dict(os.environ, {"SHEPHERD_WEBHOOK_TOKEN": ""}):
-                token = shepherd.config.get_webhook_token()
+            with mock.patch.object(shephrd.config, "WEBHOOK_TOKEN_FILE", path), \
+                    mock.patch.object(shephrd.config, "_webhook_token", None), \
+                    mock.patch.dict(os.environ, {"SHEPHRD_WEBHOOK_TOKEN": ""}):
+                token = shephrd.config.get_webhook_token()
                 self.assertGreaterEqual(len(token), 32)
                 self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-                shepherd.config._webhook_token = None
-                self.assertEqual(shepherd.config.get_webhook_token(), token)
-                self.assertIn(f"?token={token}", shepherd.config.authenticated_webhook_url())
+                shephrd.config._webhook_token = None
+                self.assertEqual(shephrd.config.get_webhook_token(), token)
+                self.assertIn(f"?token={token}", shephrd.config.authenticated_webhook_url())
 
 
 class TestWebhookEndpoint(_Case):
     async def asyncSetUp(self):
-        with mock.patch("shepherd.config.LOG_FILE", os.path.join(self.tmp, "daemon.log")), \
-                mock.patch("shepherd.config.LEGACY_REGISTRY_FILE", os.path.join(self.tmp, "none.json")), \
-                mock.patch("shepherd.coordinator.ShepherdCoordinator", return_value=self.coord):
+        with mock.patch("shephrd.config.LOG_FILE", os.path.join(self.tmp, "daemon.log")), \
+                mock.patch("shephrd.config.LEGACY_REGISTRY_FILE", os.path.join(self.tmp, "none.json")), \
+                mock.patch("shephrd.coordinator.ShephrdCoordinator", return_value=self.coord):
             import importlib
-            import shepherd_daemon
-            self.daemon = importlib.reload(shepherd_daemon)
+            import shephrd_daemon
+            self.daemon = importlib.reload(shephrd_daemon)
         self.daemon.root_logger.handlers.clear()
         p = mock.patch.object(self.daemon, "get_webhook_token", lambda: "secret")
         p.start()

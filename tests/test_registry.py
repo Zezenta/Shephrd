@@ -1,7 +1,7 @@
 import os
 import tempfile
 import unittest
-from shepherd.registry import ShepherdRegistry
+from shephrd.registry import ShephrdRegistry
 
 
 class TestRegistry(unittest.TestCase):
@@ -15,7 +15,7 @@ class TestRegistry(unittest.TestCase):
             os.remove(self.filepath)
 
     def test_registry_register_and_atomic_save(self):
-        reg = ShepherdRegistry(self.filepath)
+        reg = ShephrdRegistry(self.filepath)
         entry = {
             "group_jid": "120363000000000002@g.us",
             "group_name": "📁 test-ws (Agy)",
@@ -26,7 +26,7 @@ class TestRegistry(unittest.TestCase):
         reg.register_agent("agy:test-ws:t1", entry)
 
         # Reload in a new instance
-        reg2 = ShepherdRegistry(self.filepath)
+        reg2 = ShephrdRegistry(self.filepath)
         fetched = reg2.get_by_fingerprint("agy:test-ws:t1")
         self.assertIsNotNone(fetched)
         self.assertEqual(fetched["group_name"], "📁 test-ws (Agy)")
@@ -38,7 +38,7 @@ class TestRegistry(unittest.TestCase):
 
     def test_prune_stale_agents(self):
         import time
-        reg = ShepherdRegistry(self.filepath)
+        reg = ShephrdRegistry(self.filepath)
         now = time.time()
         # Active agent
         reg.register_agent("agy:active:t1", {"status": "online", "last_active_at": now})
@@ -50,13 +50,13 @@ class TestRegistry(unittest.TestCase):
         pruned = reg.prune_stale_agents(max_offline_hours=72)
         self.assertEqual(pruned, 1)
 
-        reg2 = ShepherdRegistry(self.filepath)
+        reg2 = ShephrdRegistry(self.filepath)
         self.assertIn("agy:active:t1", reg2.data["agents"])
         self.assertIn("agy:recent_off:t1", reg2.data["agents"])
         self.assertNotIn("agy:old_off:t1", reg2.data["agents"])
 
     def test_get_by_group_jid_prioritizes_online_entry(self):
-        reg = ShepherdRegistry(self.filepath)
+        reg = ShephrdRegistry(self.filepath)
         jid = "120363000000000010@g.us"
         reg.register_agent("agy:old_alias", {
             "group_jid": jid,
@@ -77,7 +77,7 @@ class TestRegistry(unittest.TestCase):
         self.assertEqual(matched["active_pane_id"], "wH:p1")
 
     def test_deduplicate_by_group_jid(self):
-        reg = ShepherdRegistry(self.filepath)
+        reg = ShephrdRegistry(self.filepath)
         jid = "120363000000000009@g.us"
         reg.register_agent("agy:old1", {
             "group_jid": jid,
@@ -97,7 +97,7 @@ class TestRegistry(unittest.TestCase):
         removed = reg.deduplicate_by_group_jid()
         self.assertEqual(removed, 1)
 
-        reg2 = ShepherdRegistry(self.filepath)
+        reg2 = ShephrdRegistry(self.filepath)
         self.assertNotIn("agy:old1", reg2.data["agents"])
         self.assertIn("agy:live", reg2.data["agents"])
         self.assertIn("msg1", reg2.data["agents"]["agy:live"]["synced_msg_ids"])

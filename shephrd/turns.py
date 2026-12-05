@@ -1,26 +1,26 @@
 """
 Watches every agent's state: typing indicator, finished turns, desktop prompts and dialogs.
 
-Part of ShepherdCoordinator, which brings these mixins together.
+Part of ShephrdCoordinator, which brings these mixins together.
 """
 
 import logging
 import time
 
-from shepherd.config import TYPING_TIMEOUT_SECONDS, MAX_MESSAGE_CHUNK
-from shepherd.parsers.history import fetch_recent_history, get_agent_history_mtime, has_transcript
-from shepherd.parsers.terminal import (
+from shephrd.config import TYPING_TIMEOUT_SECONDS, MAX_MESSAGE_CHUNK
+from shephrd.parsers.history import fetch_recent_history, get_agent_history_mtime, has_transcript
+from shephrd.parsers.terminal import (
     is_terminal_still_working,
     extract_desktop_prompt,
     extract_latest_response,
     extract_screen_answer,
 )
-from shepherd.utils import norm_hash, chunk_markdown, append_synced_ids
-from shepherd.wa_format import markdown_to_whatsapp
+from shephrd.utils import norm_hash, chunk_markdown, append_synced_ids
+from shephrd.wa_format import markdown_to_whatsapp
 
-from shepherd.constants import DIALOG_RECHECK_SECONDS
+from shephrd.constants import DIALOG_RECHECK_SECONDS
 
-logger = logging.getLogger("shepherd.coordinator")
+logger = logging.getLogger("shephrd.coordinator")
 
 
 class TurnWatcher:

@@ -1,35 +1,35 @@
 """
 Messages arriving from WhatsApp: commands, prompts, voice notes and images.
 
-Part of ShepherdCoordinator, which brings these mixins together.
+Part of ShephrdCoordinator, which brings these mixins together.
 """
 
 import asyncio
 import logging
 import time
 
-from shepherd.config import IMAGE_WAIT_SECONDS, PLATFORM_NAME, bare_whatsapp_id, is_group_chat
-from shepherd.clients.herdr import image_prompt_text
-from shepherd.images import ImageBatch, image_caption, image_path, is_image_message
-from shepherd.parsers.history import has_transcript
-from shepherd.transcription import TranscriptionError
-from shepherd.utils import norm_hash
+from shephrd.config import IMAGE_WAIT_SECONDS, PLATFORM_NAME, bare_whatsapp_id, is_group_chat
+from shephrd.clients.herdr import image_prompt_text
+from shephrd.images import ImageBatch, image_caption, image_path, is_image_message
+from shephrd.parsers.history import has_transcript
+from shephrd.transcription import TranscriptionError
+from shephrd.utils import norm_hash
 
-from shepherd.constants import (
-    SHEPHERD_COMMANDS,
+from shephrd.constants import (
+    SHEPHRD_COMMANDS,
     BARE_COMMANDS,
     BARE_NUMERIC_ARG_COMMANDS,
     VOICE_MEDIA_TYPES,
     DISCARD_IMAGES_COMMANDS,
 )
 
-logger = logging.getLogger("shepherd.coordinator")
+logger = logging.getLogger("shephrd.coordinator")
 
 
 class InboundMessages:
     @staticmethod
     def parse_command(body: str) -> tuple[str, list[str]] | None:
-        """Parses a Shepherd command from message text, or returns None for a normal prompt.
+        """Parses a Shephrd command from message text, or returns None for a normal prompt.
 
         - `/cmd`, `-cmd`, `!cmd` (prefix glued to a known command name).
         - A bare keyword only when it is the whole message, e.g. `status` or `history 5`.
@@ -46,7 +46,7 @@ class InboundMessages:
                 return None
             parts = rest.split()
             cmd = parts[0].lower()
-            if cmd in SHEPHERD_COMMANDS:
+            if cmd in SHEPHRD_COMMANDS:
                 return cmd, parts[1:]
             return None
 
@@ -61,7 +61,7 @@ class InboundMessages:
         return None
 
     def accept_message(self, data: dict) -> bool:
-        """Says at once whether Shepherd owns this message, and processes it in the background."""
+        """Says at once whether Shephrd owns this message, and processes it in the background."""
         chat_id = data.get("chatId")
         if not is_group_chat(chat_id):
             return False
@@ -76,7 +76,7 @@ class InboundMessages:
         except Exception:
             logger.exception(f"Error processing WhatsApp message from {chat_id}")
             await self.chat.send_message(
-                chat_id, "❌ *[Shepherd]* Internal error processing that message. Check `/logs`."
+                chat_id, "❌ *[Shephrd]* Internal error processing that message. Check `/logs`."
             )
 
     async def handle_message(self, data: dict) -> bool:
@@ -140,14 +140,14 @@ class InboundMessages:
     async def _reply_offline(self, chat_id: str, entry: dict):
         await self.chat.send_message(
             chat_id,
-            f"⚠️ *[Shepherd]* Agent *{entry.get('group_name')}* is currently offline (no active terminal pane attached).\n"
+            f"⚠️ *[Shephrd]* Agent *{entry.get('group_name')}* is currently offline (no active terminal pane attached).\n"
             f"Start or resume this agent in Herdr to reconnect."
         )
 
     async def _handle_voice_message(self, chat_id: str, data: dict):
         """Transcribes a voice note and sends the text to the agent.
 
-        The text is always a prompt, never a Shepherd command: a misheard word must
+        The text is always a prompt, never a Shephrd command: a misheard word must
         not interrupt an agent or change its settings.
         """
         batch = self._image_batches.get(chat_id)
@@ -180,7 +180,7 @@ class InboundMessages:
         path = next(iter(data.get("mediaUrls") or []), None)
         if not path:
             await self.chat.send_message(
-                chat_id, f"❌ *[Shepherd]* The audio could not be downloaded from {PLATFORM_NAME}. Please send it again."
+                chat_id, f"❌ *[Shephrd]* The audio could not be downloaded from {PLATFORM_NAME}. Please send it again."
             )
             return None
 
@@ -192,7 +192,7 @@ class InboundMessages:
             logger.error(f"Could not transcribe voice note for {chat_id}: {e}")
             self._spawn(self.chat.send_typing(chat_id, "paused"))
             await self.chat.send_message(
-                chat_id, f"❌ *[Shepherd]* Could not transcribe the audio: {e}. It was not sent to the agent."
+                chat_id, f"❌ *[Shephrd]* Could not transcribe the audio: {e}. It was not sent to the agent."
             )
             return None
 
@@ -202,7 +202,7 @@ class InboundMessages:
         if not text:
             self._spawn(self.chat.send_typing(chat_id, "paused"))
             await self.chat.send_message(
-                chat_id, "🎙️ *[Shepherd]* No speech detected in the audio. It was not sent to the agent."
+                chat_id, "🎙️ *[Shephrd]* No speech detected in the audio. It was not sent to the agent."
             )
             return None
 
@@ -231,7 +231,7 @@ class InboundMessages:
             logger.warning(f"Unusable image for {chat_id} ({data.get('mime')}, {len(data.get('mediaUrls') or [])} files)")
             await self.chat.send_message(
                 chat_id,
-                "❌ *[Shepherd]* One image could not be downloaded or has an unsupported format "
+                "❌ *[Shephrd]* One image could not be downloaded or has an unsupported format "
                 "(JPG, PNG, WebP and GIF work). Please send it again."
             )
 
@@ -255,7 +255,7 @@ class InboundMessages:
                 await self._route_prompt(chat_id, batch.text, batch.images)
         except Exception:
             logger.exception(f"Error sending images to the agent of {chat_id}")
-            await self.chat.send_message(chat_id, "❌ *[Shepherd]* Internal error sending the images. Check `/logs`.")
+            await self.chat.send_message(chat_id, "❌ *[Shephrd]* Internal error sending the images. Check `/logs`.")
 
     async def _discard_image_batch(self, chat_id: str):
         batch = self._image_batches.pop(chat_id, None)
@@ -264,7 +264,7 @@ class InboundMessages:
         count = len(batch.images)
         batch.images.clear()
         batch.flush()
-        await self.chat.send_message(chat_id, f"🗑️ *[Shepherd]* Discarded {count} image(s) waiting to be sent.")
+        await self.chat.send_message(chat_id, f"🗑️ *[Shephrd]* Discarded {count} image(s) waiting to be sent.")
 
     async def _route_prompt(self, chat_id: str, body: str, images: list[str] | None = None):
         """Delivers a prompt to the agent bound to a group, after checking it is the right one."""
@@ -286,7 +286,7 @@ class InboundMessages:
         agents = await self._list_agents()
         if agents is None:
             await self.chat.send_message(
-                chat_id, "⚠️ *[Shepherd]* Herdr is not responding. The prompt was not sent; try again shortly."
+                chat_id, "⚠️ *[Shephrd]* Herdr is not responding. The prompt was not sent; try again shortly."
             )
             return
         live_agent = next((a for a in agents if a.get("pane_id") == target_pane), None)
@@ -297,7 +297,7 @@ class InboundMessages:
             running_what = live_agent.get("agent") if live_agent else "nothing"
             await self.chat.send_message(
                 chat_id,
-                f"⚠️ *[Shepherd]* Agent *{entry.get('group_name')}* is no longer active in pane `{target_pane}` "
+                f"⚠️ *[Shephrd]* Agent *{entry.get('group_name')}* is no longer active in pane `{target_pane}` "
                 f"(currently running: *{running_what}*).\n"
                 f"Prompt was not sent to prevent misrouting."
             )
@@ -310,7 +310,7 @@ class InboundMessages:
         if images and live_agent.get("agent_status") == "blocked":
             await self.chat.send_message(
                 chat_id,
-                f"⚠️ *[Shepherd]* The agent is waiting for an answer, so {len(images)} image(s) were not sent. "
+                f"⚠️ *[Shephrd]* The agent is waiting for an answer, so {len(images)} image(s) were not sent. "
                 f"Answer it first and send them again."
             )
             return
@@ -363,6 +363,6 @@ class InboundMessages:
             self._spawn(self.chat.send_typing(chat_id, "paused"))
             await self.chat.send_message(
                 chat_id,
-                f"❌ *[Shepherd]* Could not deliver the prompt to pane `{target_pane}`. "
+                f"❌ *[Shephrd]* Could not deliver the prompt to pane `{target_pane}`. "
                 f"Check the agent in Herdr and try again."
             )

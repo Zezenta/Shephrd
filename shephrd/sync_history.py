@@ -1,27 +1,27 @@
 """
 Keeps each group in step with its agent's transcript: what was already sent, what is missing.
 
-Part of ShepherdCoordinator, which brings these mixins together.
+Part of ShephrdCoordinator, which brings these mixins together.
 """
 
 import logging
 import time
 
-from shepherd.config import MAX_MESSAGE_CHUNK
-from shepherd.images import strip_image_markers
-from shepherd.parsers.history import fetch_recent_history, has_transcript
-from shepherd.parsers.terminal import extract_latest_response
-from shepherd.utils import norm_hash, chunk_markdown, append_synced_ids
-from shepherd.wa_format import markdown_to_whatsapp
+from shephrd.config import MAX_MESSAGE_CHUNK
+from shephrd.images import strip_image_markers
+from shephrd.parsers.history import fetch_recent_history, has_transcript
+from shephrd.parsers.terminal import extract_latest_response
+from shephrd.utils import norm_hash, chunk_markdown, append_synced_ids
+from shephrd.wa_format import markdown_to_whatsapp
 
-from shepherd.constants import (
+from shephrd.constants import (
     PENDING_PROMPT_TTL_SECONDS,
     HISTORY_WINDOW,
     SEND_BACKOFF_BASE_SECONDS,
     SEND_BACKOFF_MAX_SECONDS,
 )
 
-logger = logging.getLogger("shepherd.coordinator")
+logger = logging.getLogger("shephrd.coordinator")
 
 
 class HistorySync:

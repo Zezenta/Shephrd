@@ -13,11 +13,11 @@ import time
 
 import aiohttp
 
-from shepherd.chat_format import whatsapp_to_telegram_html
-from shepherd.clients.base import ChatClient, SendStatus, surely_not_sent
-from shepherd.config import MEDIA_DIR, TELEGRAM_API_URL
+from shephrd.chat_format import whatsapp_to_telegram_html
+from shephrd.clients.base import ChatClient, SendStatus, surely_not_sent
+from shephrd.config import MEDIA_DIR, TELEGRAM_API_URL
 
-logger = logging.getLogger("shepherd.clients.telegram")
+logger = logging.getLogger("shephrd.clients.telegram")
 
 POLL_TIMEOUT_SECONDS = 50
 REQUEST_TIMEOUT_SECONDS = 30
@@ -190,9 +190,9 @@ class TelegramClient(ChatClient):
                 code = res.get("error_code")
                 if code == 409:
                     logger.error("Another program is reading this bot's messages (Telegram 409). "
-                                 "Each Shepherd needs its own bot, and the bot must not have a webhook.")
+                                 "Each Shephrd needs its own bot, and the bot must not have a webhook.")
                 elif code == 401:
-                    logger.error("Telegram rejected the bot token (401). Check SHEPHERD_TELEGRAM_BOT_TOKEN.")
+                    logger.error("Telegram rejected the bot token (401). Check SHEPHRD_TELEGRAM_BOT_TOKEN.")
                 else:
                     logger.warning(f"Telegram polling error: {code} {res.get('description')}")
                 await asyncio.sleep(min(5 * failures, 60))

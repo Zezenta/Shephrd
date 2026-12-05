@@ -1,7 +1,7 @@
 {
-  "name": "shepherd-whatsapp-bridge",
+  "name": "shephrd-whatsapp-bridge",
   "version": "1.0.0",
-  "description": "WhatsApp bridge for Shepherd, based on the Hermes Agent bridge, using Baileys",
+  "description": "WhatsApp bridge for Shephrd, based on the Hermes Agent bridge, using Baileys",
   "private": true,
   "type": "module",
   "scripts": {

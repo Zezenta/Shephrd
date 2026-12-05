@@ -3,9 +3,9 @@
 import importlib
 from unittest import mock
 
-# The modules ShepherdCoordinator is made of. A name a test replaces is replaced in all of them.
+# The modules ShephrdCoordinator is made of. A name a test replaces is replaced in all of them.
 COORDINATOR_PARTS = [
-    importlib.import_module(f"shepherd.{name}")
+    importlib.import_module(f"shephrd.{name}")
     for name in ("coordinator", "constants", "sync_groups", "sync_history", "inbound", "dialog_flow", "turns")
 ]
 

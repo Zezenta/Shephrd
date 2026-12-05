@@ -1,7 +1,7 @@
 import unittest
 import asyncio
 from unittest.mock import AsyncMock, patch
-from shepherd.clients.whatsapp import WhatsAppClient
+from shephrd.clients.whatsapp import WhatsAppClient
 
 
 class TestWhatsAppClient(unittest.IsolatedAsyncioTestCase):

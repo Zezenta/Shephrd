@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from shepherd.parsers import history
+from shephrd.parsers import history
 
 
 SESSION = "11111111-2222-3333-4444-555555555555"
