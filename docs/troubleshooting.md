@@ -63,6 +63,12 @@ Only your account is obeyed.
 - **"The linked number is yours".** You scanned the QR with your own WhatsApp. The bot needs a second account: remove the linked device on your phone, delete the session folder setup names, and scan with the bot's phone.
 - **The bot number was banned.** WhatsApp can ban automated numbers. Shephrd keeps sends spaced out, but the risk remains; use a number you can lose, or move to Telegram or Discord with `./onboard.py --platform telegram`.
 
+## WhatsApp shared with Hermes
+
+- **Shephrd ignores your messages.** Hermes' bridge drops senders that are not in its `platforms.whatsapp.allow_from`. Add your number (`hermes config edit`) and restart Hermes' gateway.
+- **`--check` says Hermes does not run Shephrd's bridge.** A Hermes update or a manual change replaced `bridge_script`. Run `./onboard.py` again.
+- **Hermes' WhatsApp misbehaves after a Hermes update.** A newer Hermes may expect features its own bridge gained since. Run `./onboard.py` and choose to link Shephrd's own device: Hermes goes back to its own bridge.
+
 ## Voice notes
 
 - **"No speech detected".** The audio was silent or too short; it was not sent.

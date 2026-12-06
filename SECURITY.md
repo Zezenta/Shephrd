@@ -24,7 +24,8 @@ Group names include the project folder name. Shephrd sends no telemetry.
 ## On this machine
 
 - The bridge and Shephrd talk over Unix sockets in `~/.local/share/shephrd/run`, a folder only your user can open (0700). Setup refuses to continue if another user could write to any folder above it.
-- With TCP (the older setup), the webhook requires a random token stored in `~/.config/herdr/shephrd_webhook.token` (0600), and both services listen on `127.0.0.1` only.
+- When WhatsApp is shared with Hermes Agent, Hermes runs the bridge on `127.0.0.1:<bridge_port>`, as it always does, without a token: other users of the machine could reach it. Share it only on a machine you do not share with other users.
+- With TCP (the older setup, and when sharing Hermes' WhatsApp), the webhook requires a random token stored in `~/.config/herdr/shephrd_webhook.token` (0600), and both services listen on `127.0.0.1` only.
 - The configuration (`~/.config/herdr/shephrd.env`, API keys and bot tokens included), the registry (which holds recent prompts and replies), the log, the WhatsApp session and the files received on Telegram or Discord (`~/.cache/shephrd/media`) are readable by your user only (0600/0700).
 - Telegram and Discord need no open port: Shephrd connects out to them (long polling, the Discord Gateway).
 - Not protected: other programs running as your user, and root. They can read the WhatsApp session and act as Shephrd.

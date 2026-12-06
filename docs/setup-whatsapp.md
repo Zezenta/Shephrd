@@ -33,6 +33,20 @@ When it prints `🐑 Done`, open an agent in Herdr inside a project folder. Its 
 
 Your home folder is ignored on purpose: agents started there get no group. See `SHEPHRD_IGNORED_CWDS` in [Configuration](configuration.md).
 
+## Already using Hermes Agent
+
+If [Hermes Agent](https://github.com/NousResearch/hermes-agent) already has WhatsApp linked to a bot number, Shephrd can share that connection: no second device, no QR. Setup finds it and asks.
+
+How it works: Shephrd's bridge comes from Hermes' and keeps everything Hermes uses. Setup sets Hermes' `platforms.whatsapp.extra.bridge_script` to Shephrd's `bridge/bridge.js` and restarts Hermes' gateway. Hermes then runs Shephrd's bridge with its own session: Hermes keeps its chats, and Shephrd gets the groups of its community.
+
+- Hermes must be in `bot` mode, on a number that is not yours. In self-chat mode it runs on your own number, and Shephrd links its own device instead.
+- Your number must be in Hermes' `platforms.whatsapp.allow_from`, or its bridge drops your messages before Shephrd sees them. Setup warns you. The same goes for `SHEPHRD_ALLOWED_SENDERS`.
+- There is no `shephrd-bridge` service. Shephrd reaches the bridge on Hermes' port (`127.0.0.1:3100` or whatever `bridge_port` says), and the bridge reaches Shephrd on `127.0.0.1:3150`, with a token.
+- After updating Hermes or Shephrd, run `./onboard.py` again: it restarts Hermes' gateway when the bridge changed.
+- `./onboard.py --uninstall`, or choosing to link Shephrd's own device later, puts Hermes back on its own bridge.
+
+Other agents with WhatsApp, such as OpenClaw, keep their connection inside their own process, so it cannot be shared. Link Shephrd as another device of the same bot number: WhatsApp allows up to four.
+
 ## Several machines
 
 Several machines can share one bot number. Link each with its own QR, and give each **its own community**: setup refuses to take an existing community with the same name without asking. Never copy the WhatsApp session folder between machines.
@@ -48,4 +62,4 @@ If you remove the linked device from the bot's phone, the bridge disconnects. Ru
 | Settings | `~/.config/herdr/shephrd.env` and `~/.config/herdr/shephrd-bridge.env` |
 | WhatsApp session | `~/.local/share/shephrd/` (only your user can read it) |
 | Sockets | `~/.local/share/shephrd/run/` |
-| Services | `shephrd-bridge.service` and `shephrd.service` (user units) |
+| Services | `shephrd-bridge.service` and `shephrd.service` (user units); only `shephrd.service` when sharing Hermes' WhatsApp |

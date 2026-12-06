@@ -78,7 +78,7 @@ curl -fsSL https://raw.githubusercontent.com/Zezenta/Shephrd/master/install.sh |
 
 The installer downloads Shephrd to `~/.local/share/shephrd/app` and starts the guided setup. It asks which platform to use, installs the dependencies and Herdr's agent integrations, asks for an optional speech provider key, and then:
 
-- **WhatsApp**: asks for a community name and your number, shows a QR code to scan with **the bot's** WhatsApp (*Linked devices → Link a device*), creates the community and starts `shephrd-bridge` and `shephrd`.
+- **WhatsApp**: asks for a community name and your number, shows a QR code to scan with **the bot's** WhatsApp (*Linked devices → Link a device*), creates the community and starts `shephrd-bridge` and `shephrd`. If [Hermes Agent](https://github.com/NousResearch/hermes-agent) already has WhatsApp linked to a bot number, it offers to share that connection instead: no QR ([details](docs/setup-whatsapp.md#already-using-hermes-agent)).
 - **Telegram**: asks for the token of a bot made with [@BotFather](https://t.me/BotFather). You create a group, turn on *Topics*, make the bot an admin allowed to manage topics and send `/shephrd` there; that message tells Shephrd the group and who you are.
 - **Discord**: asks for a bot token (create an application in the [Developer Portal](https://discord.com/developers/applications) and turn on *Message Content Intent*), gives you the link to add the bot to your server, and creates a private category only you and the bot can see.
 

@@ -23,6 +23,7 @@ Names from before the rename (`SHEPHERD_*`) are still read.
 | `SHEPHRD_COMMUNITY_NAME` | Its name, used again if setup has to create it. |
 | `SHEPHRD_USER_PHONE` | Your number (`…@s.whatsapp.net`). Added to every group; its messages are obeyed. |
 | `SHEPHRD_USER_LID` | Your WhatsApp LID (`…@lid`). Setup finds it; run `./onboard.py` again if it is missing. |
+| `SHEPHRD_WHATSAPP_VIA` | `hermes` when Hermes Agent runs the bridge (see [setup](setup-whatsapp.md#already-using-hermes-agent)); empty when Shephrd runs its own. Written by setup. |
 | `WHATSAPP_BRIDGE_URL` | Where the bridge listens: `unix:<socket path>` (what setup writes) or a URL (default `http://127.0.0.1:3100`). |
 
 The bridge has its own file, `~/.config/herdr/shephrd-bridge.env`, which setup writes from the one above: `WHATSAPP_ALLOWED_USERS` (the bridge drops anyone else), the device name shown on the bot's phone, and its cache folders.

@@ -50,6 +50,12 @@ OLD_UNITS = ("shepherd-bridge.service", "shepherd.service")
 # Discord permissions the bot needs: manage channels and roles (private channels), view,
 # send, read history
 DISCORD_PERMISSIONS = (1 << 4) | (1 << 10) | (1 << 11) | (1 << 16) | (1 << 28)
+# Hermes Agent: its WhatsApp can run Shephrd's bridge, so both share one linked device
+HERMES_HOME = Path(os.environ.get("HERMES_HOME") or HOME / ".hermes")
+HERMES_SESSION_DIR = HERMES_HOME / "whatsapp" / "session"
+HERMES_BRIDGE_KEY = "platforms.whatsapp.extra.bridge_script"
+# Shephrd's webhook when the bridge reaches it over TCP (a bridge run by Hermes)
+WEBHOOK_PORT = 3150
 # agent binary -> name of its Herdr integration
 INTEGRATIONS = {"claude": "claude", "codex": "codex", "agy": "antigravity-cli", "hermes": "hermes"}
 
@@ -136,10 +142,10 @@ def normalize_phone(text: str) -> str:
     return digits if 8 <= len(digits) <= 15 and not digits.startswith("0") else ""
 
 
-def paired_phone() -> str:
-    """Number of the WhatsApp account linked to the bridge ('' if none)."""
+def paired_phone(session_dir: Path | None = None) -> str:
+    """Number of the WhatsApp account linked to a bridge session, Shephrd's by default ('' if none)."""
     try:
-        me = json.loads((SESSION_DIR / "creds.json").read_text(encoding="utf-8")).get("me") or {}
+        me = json.loads(((session_dir or SESSION_DIR) / "creds.json").read_text(encoding="utf-8")).get("me") or {}
     except (OSError, ValueError):
         return ""
     return normalize_phone(me.get("id") or "")
@@ -156,9 +162,13 @@ class _UnixConnection(http.client.HTTPConnection):
         self.sock.connect(self._path)
 
 
-def call(sock: Path, path: str, body: dict | None = None, timeout: float = 60) -> dict:
-    """JSON request to the bridge or to Shephrd, over its Unix socket."""
-    conn = _UnixConnection(sock, timeout)
+def call(target: Path | str, path: str, body: dict | None = None, timeout: float = 60) -> dict:
+    """JSON request to the bridge or to Shephrd: over its Unix socket, or an http://host:port URL."""
+    if isinstance(target, str):
+        url = urllib.parse.urlsplit(target)
+        conn = http.client.HTTPConnection(url.hostname or "127.0.0.1", url.port or 80, timeout=timeout)
+    else:
+        conn = _UnixConnection(target, timeout)
     try:
         conn.request("GET" if body is None else "POST", path,
                      None if body is None else json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -171,6 +181,10 @@ def call(sock: Path, path: str, body: dict | None = None, timeout: float = 60) -
         return {"error": str(e) or repr(e)}
     finally:
         conn.close()
+
+
+# Where the WhatsApp bridge answers: Shephrd's own socket, or Hermes' port when shared
+bridge_target: Path | str = BRIDGE_SOCKET
 
 
 def private_dir(path: Path) -> None:
@@ -279,8 +293,100 @@ def check(platform: str | None = None) -> bool:
     else:
         row(bool(env.get("SHEPHRD_COMMUNITY_JID")), "Community", "pending", required=False)
         row(bool(env.get("SHEPHRD_USER_PHONE")), "Your number", "pending", required=False)
-        row(bool(paired_phone()), "WhatsApp linked", "pending", required=False)
+        if env.get("SHEPHRD_WHATSAPP_VIA") == "hermes":
+            row(hermes_runs_our_bridge(), "Hermes runs Shephrd's bridge (shared WhatsApp)", "run ./onboard.py", required=False)
+        else:
+            row(bool(paired_phone()), "WhatsApp linked", "pending", required=False)
     return ok
+
+
+# --- Hermes ----------------------------------------------------------------
+
+def hermes(*args: str, timeout: int = 60) -> tuple[int, str]:
+    """(exit code, last line of output) of a `hermes` command."""
+    code, out = run_quiet("hermes", *args, timeout=timeout)
+    return code, (out.splitlines() or [""])[-1].strip()
+
+
+def hermes_whatsapp() -> dict | None:
+    """Hermes Agent's linked WhatsApp, if there is one: {"phone", "port", "mode"}."""
+    if not shutil.which("hermes"):
+        return None
+    phone = paired_phone(HERMES_SESSION_DIR)
+    if not phone or hermes("config", "get", "platforms.whatsapp.enabled")[1].lower() != "true":
+        return None
+    code, port = hermes("config", "get", "platforms.whatsapp.extra.bridge_port")
+    mode = read_env(HERMES_HOME / ".env").get("WHATSAPP_MODE") or "self-chat"
+    return {"phone": phone, "port": int(port) if code == 0 and port.isdigit() else 3000, "mode": mode}
+
+
+def hermes_allows(phone: str) -> bool:
+    """Whether Hermes' bridge lets this number's messages through (its allowlist)."""
+    _, allowed = run_quiet("hermes", "config", "get", "platforms.whatsapp.allow_from")
+    allowed += "," + read_env(HERMES_HOME / ".env").get("WHATSAPP_ALLOWED_USERS", "")
+    return phone in re.findall(r"\d+", allowed)
+
+
+def bridge_hash() -> str:
+    """The id a bridge reports in /health (scriptHash): the start of bridge.js's SHA-256."""
+    import hashlib
+
+    return hashlib.sha256((BRIDGE_DIR / "bridge.js").read_bytes()).hexdigest()[:16]
+
+
+def hermes_runs_our_bridge() -> bool:
+    if not shutil.which("hermes"):
+        return False
+    code, script = hermes("config", "get", HERMES_BRIDGE_KEY)
+    return code == 0 and script == str(BRIDGE_DIR / "bridge.js")
+
+
+def ask_hermes(env: dict[str, str], phone: str) -> dict | None:
+    """Hermes' WhatsApp to share, if it has one the user wants to use."""
+    info = hermes_whatsapp()
+    if not info:
+        return None
+    if info["phone"] == phone or info["mode"] != "bot":
+        print("  Hermes' WhatsApp is linked to your own number: Shephrd needs the bot's, so it links its own device.")
+        return None
+    print(f"\n  Hermes already has WhatsApp linked, with the number +{info['phone']}.")
+    print("  Shephrd can use that same connection: no second device to link.")
+    if not confirm("  Share Hermes' WhatsApp?", env.get("SHEPHRD_WHATSAPP_VIA", "hermes") == "hermes"):
+        return None
+    if not hermes_allows(phone):
+        print(f"  ⚠️  Your number is not in Hermes' allow_from, so its bridge would drop your messages.\n"
+              f"     Add {phone} to platforms.whatsapp.allow_from with: hermes config edit")
+    return info
+
+
+def share_hermes(info: dict) -> str:
+    """Makes Hermes run Shephrd's bridge (which keeps everything Hermes uses) and returns its URL."""
+    print("\n③ Hermes' WhatsApp")
+    url = f"http://127.0.0.1:{info['port']}"
+
+    def ours() -> bool:
+        health = call(url, "/health", timeout=5)
+        return health.get("status") == "connected" and health.get("scriptHash") == bridge_hash()
+
+    if hermes_runs_our_bridge() and ours():
+        print("  ✅ Already running Shephrd's bridge")
+        return url
+    code, out = hermes("config", "set", HERMES_BRIDGE_KEY, str(BRIDGE_DIR / "bridge.js"))
+    if code != 0:
+        raise SetupError(f"Could not change Hermes' settings: {out}")
+    code, out = hermes("gateway", "restart", timeout=120)
+    if code != 0:
+        raise SetupError(f"Could not restart Hermes' gateway ({out}). Start it, then run ./onboard.py again.")
+    wait_until(ours, 120, "Hermes' WhatsApp bridge (hermes gateway status)")
+    print("  ✅ Hermes runs Shephrd's bridge: one linked device for both")
+    return url
+
+
+def unshare_hermes() -> None:
+    """Puts Hermes back on its own bridge."""
+    hermes("config", "unset", HERMES_BRIDGE_KEY)
+    code, _ = hermes("gateway", "restart", timeout=120)
+    print("  ✅ Hermes is back on its own WhatsApp bridge" + ("" if code == 0 else " (restart its gateway)"))
 
 
 # --- steps -----------------------------------------------------------------
@@ -517,15 +623,16 @@ def service_path() -> str:
     return ":".join(dict.fromkeys(dirs))
 
 
-def unit_texts(path: str, platform: str = "whatsapp") -> dict[str, str]:
+def unit_texts(path: str, platform: str = "whatsapp", own_bridge: bool = True) -> dict[str, str]:
     def q(value) -> str:
         return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
 
     # WorkingDirectory takes the rest of the line as is: no quotes
     root, bridge_dir = (str(p).replace("%", "%%") for p in (ROOT, BRIDGE_DIR))
     node = shutil.which("node") or "node"
-    # Telegram and Discord need no bridge
-    after = f"After={BRIDGE_UNIT}\nWants={BRIDGE_UNIT}\n" if platform == "whatsapp" else "After=network-online.target\n"
+    # Telegram and Discord need no bridge, and with Hermes' WhatsApp Hermes runs it
+    own_bridge = own_bridge and platform == "whatsapp"
+    after = f"After={BRIDGE_UNIT}\nWants={BRIDGE_UNIT}\n" if own_bridge else "After=network-online.target\n"
     units = {
         BRIDGE_UNIT: f"""{MARKER}
 [Unit]
@@ -559,7 +666,7 @@ RestartSec=5
 WantedBy=default.target
 """,
     }
-    if platform != "whatsapp":
+    if not own_bridge:
         del units[BRIDGE_UNIT]
     return units
 
@@ -609,7 +716,7 @@ def start_bridge() -> None:
 
 
 def find_communities(name: str) -> list[str]:
-    res = call(BRIDGE_SOCKET, "/groups")
+    res = call(bridge_target, "/groups")
     if not res.get("success"):
         raise SetupError(f"Could not read the communities: {res.get('error')}")
     return [jid for jid, g in res["groups"].items() if g.get("isCommunity") and g.get("subject") == name]
@@ -623,7 +730,7 @@ def ensure_community(name: str) -> tuple[str, str]:
         if len(existing) == 1 and confirm("  Use that one?", False):
             return existing[0], name
         name = ask("  Another name for the new community") or name
-    res = call(BRIDGE_SOCKET, "/community/create", {
+    res = call(bridge_target, "/community/create", {
         "subject": name, "description": f"Herdr agents on {socket.gethostname()}",
     })
     jid = (res.get("community") or {}).get("id")
@@ -638,7 +745,7 @@ def ensure_community(name: str) -> tuple[str, str]:
 
 
 def resolve_lid(phone: str) -> str:
-    lid = call(BRIDGE_SOCKET, f"/lid/{phone}").get("lid") or ""
+    lid = call(bridge_target, f"/lid/{phone}").get("lid") or ""
     if re.fullmatch(r"\d+@lid", lid):
         print("  ✅ LID resolved")
         return lid
@@ -658,7 +765,8 @@ def start_shephrd() -> None:
     print("\n⑥ Shephrd")
     must("systemctl", "--user", "enable", SHEPHRD_UNIT)
     must("systemctl", "--user", "restart", SHEPHRD_UNIT)
-    health = wait_until(lambda: call(WEBHOOK_SOCKET, "/health", timeout=5).get("status") == "ok", 45,
+    target = WEBHOOK_SOCKET if read_env(ENV_FILE).get("SHEPHRD_WEBHOOK_SOCKET") else f"http://127.0.0.1:{WEBHOOK_PORT}"
+    health = wait_until(lambda: call(target, "/health", timeout=5).get("status") == "ok", 45,
                         f"Shephrd (journalctl --user -u {SHEPHRD_UNIT})")
     if health:
         print("  ✅ Running")
@@ -743,28 +851,42 @@ def setup(platform: str | None = None) -> None:
         setup_chat_bot(platform)
         return
 
-    update_env(ENV_FILE, {
-        "SHEPHRD_PLATFORM": "whatsapp",
-        **ask_settings(read_env(ENV_FILE)),
-        "WHATSAPP_BRIDGE_URL": f"unix:{BRIDGE_SOCKET}",
-        "SHEPHRD_WEBHOOK_SOCKET": str(WEBHOOK_SOCKET),
-    })
+    settings = ask_settings(read_env(ENV_FILE))
+    phone = normalize_phone(settings["SHEPHRD_USER_PHONE"])
+    hermes_info = ask_hermes(read_env(ENV_FILE), phone)
+    if hermes_info:
+        # Hermes runs the bridge on its port; Shephrd's webhook listens on TCP, behind a token
+        connection = {"WHATSAPP_BRIDGE_URL": f"http://127.0.0.1:{hermes_info['port']}",
+                      "SHEPHRD_WEBHOOK_SOCKET": "", "SHEPHRD_WHATSAPP_VIA": "hermes"}
+    else:
+        connection = {"WHATSAPP_BRIDGE_URL": f"unix:{BRIDGE_SOCKET}",
+                      "SHEPHRD_WEBHOOK_SOCKET": str(WEBHOOK_SOCKET), "SHEPHRD_WHATSAPP_VIA": ""}
+    update_env(ENV_FILE, {"SHEPHRD_PLATFORM": "whatsapp", **settings, **connection})
     env = read_env(ENV_FILE)
-    phone = normalize_phone(env["SHEPHRD_USER_PHONE"])
 
     install_dependencies()
     install_integrations()
-    write_bridge_env(env)
-    for folder in (DATA_DIR, RUN_DIR, SESSION_DIR):
+    for folder in (DATA_DIR, RUN_DIR):
         private_dir(folder)
     UNIT_DIR.mkdir(parents=True, exist_ok=True)
-    for name, text in unit_texts(service_path()).items():
+    for name, text in unit_texts(service_path(), own_bridge=not hermes_info).items():
         (UNIT_DIR / name).write_text(text, encoding="utf-8")
 
-    if not paired_phone():
-        run_quiet("systemctl", "--user", "stop", BRIDGE_UNIT)  # two processes cannot share the session
-    pair(phone)
-    start_bridge()
+    global bridge_target
+    if hermes_info:
+        run_quiet("systemctl", "--user", "disable", "--now", BRIDGE_UNIT)  # left from linking its own device
+        (UNIT_DIR / BRIDGE_UNIT).unlink(missing_ok=True)
+        must("systemctl", "--user", "daemon-reload")
+        bridge_target = share_hermes(hermes_info)
+    else:
+        if hermes_runs_our_bridge():
+            unshare_hermes()
+        write_bridge_env(env)
+        private_dir(SESSION_DIR)
+        if not paired_phone():
+            run_quiet("systemctl", "--user", "stop", BRIDGE_UNIT)  # two processes cannot share the session
+        pair(phone)
+        start_bridge()
     if not env.get("SHEPHRD_COMMUNITY_JID"):
         jid, name = ensure_community(env["SHEPHRD_COMMUNITY_NAME"])
         update_env(ENV_FILE, {"SHEPHRD_COMMUNITY_JID": jid, "SHEPHRD_COMMUNITY_NAME": name})
@@ -772,8 +894,9 @@ def setup(platform: str | None = None) -> None:
         if lid := resolve_lid(phone):
             update_env(ENV_FILE, {"SHEPHRD_USER_LID": lid})
     env = read_env(ENV_FILE)
-    write_bridge_env(env)
-    start_bridge()  # now with the LID in its allowlist
+    if not hermes_info:
+        write_bridge_env(env)
+        start_bridge()  # now with the LID in its allowlist
     start_shephrd()
     print(
         f"\n🐑 Done: \"{env.get('SHEPHRD_COMMUNITY_NAME', '')}\".\n"
@@ -807,11 +930,16 @@ def uninstall() -> None:
         print(f"  • service {name}")
     for name in foreign:
         print(f"  ⚠️  {name} was not created by this script: it is left alone")
-    if not units and not data:
+    if not units and not data and not hermes_runs_our_bridge():
         print("  Nothing to remove.")
         return
-    if units and not confirm("\nStop and remove the services?", True):
+    shared = hermes_runs_our_bridge()
+    if shared:
+        print("  • Hermes' WhatsApp, which runs Shephrd's bridge: it goes back to its own")
+    if (units or shared) and not confirm("\nStop and remove the services?", True):
         raise SetupError("Nothing was changed.")
+    if shared:
+        unshare_hermes()
     for name in units:
         run_quiet("systemctl", "--user", "disable", "--now", name)
         (UNIT_DIR / name).unlink(missing_ok=True)
@@ -833,7 +961,7 @@ def uninstall() -> None:
 
     print(
         "\nNot touched, do it by hand if you want:\n"
-        "  • WhatsApp: remove the linked device on the bot's phone, and delete the community and its groups.\n"
+        "  • WhatsApp: remove the linked device on the bot's phone (not if it is Hermes'), and delete the community and its groups.\n"
         "  • Telegram: delete the group or its topics; /deletebot in @BotFather.\n"
         "  • Discord: delete the category and its channels, and remove the bot from the server.\n"
         "  • Herdr's agent integrations (herdr integration uninstall <name>)."

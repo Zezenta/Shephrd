@@ -197,3 +197,121 @@ class TestRenameFromShepherd(unittest.TestCase):
             self.assertFalse(old_data.exists() or (units / "shepherd.service").exists())
             self.assertTrue((units / "shepherd-bridge.service").exists())
             self.assertIn(("systemctl", "--user", "disable", "--now", "shepherd.service"), calls)
+
+
+class TestShareHermesWhatsApp(unittest.TestCase):
+    """Hermes Agent runs Shephrd's bridge, so both use one linked WhatsApp device."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.hermes_home = Path(tmp.name) / ".hermes"
+        self.session = self.hermes_home / "whatsapp" / "session"
+        self.session.mkdir(parents=True)
+        (self.session / "creds.json").write_text('{"me": {"id": "15550000001:7@s.whatsapp.net"}}')
+        (self.hermes_home / ".env").write_text("WHATSAPP_MODE=bot\nWHATSAPP_ALLOWED_USERS=15550000002\n")
+        self.config = {"platforms.whatsapp.enabled": "true", "platforms.whatsapp.extra.bridge_port": "3100"}
+        self.commands = []
+        patches = [
+            mock.patch.multiple(onboard, HERMES_HOME=self.hermes_home, HERMES_SESSION_DIR=self.session),
+            mock.patch.object(onboard.shutil, "which", return_value="/usr/bin/hermes"),
+            mock.patch.object(onboard, "run_quiet", self.fake_run),
+            mock.patch("builtins.print"),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def fake_run(self, *cmd, timeout=30):
+        self.commands.append(cmd)
+        if cmd[:3] == ("hermes", "config", "get"):
+            value = self.config.get(cmd[3])
+            return (0, value) if value is not None else (1, f"Config key not set: {cmd[3]}")
+        if cmd[:3] == ("hermes", "config", "set"):
+            self.config[cmd[3]] = cmd[4]
+        if cmd[:3] == ("hermes", "config", "unset"):
+            self.config.pop(cmd[3], None)
+        return 0, ""
+
+    def test_hermes_whatsapp_is_found(self):
+        self.assertEqual(onboard.hermes_whatsapp(), {"phone": "15550000001", "port": 3100, "mode": "bot"})
+        self.config["platforms.whatsapp.enabled"] = "false"
+        self.assertIsNone(onboard.hermes_whatsapp())
+
+    def test_no_hermes_no_question(self):
+        with mock.patch.object(onboard.shutil, "which", return_value=None):
+            self.assertIsNone(onboard.ask_hermes({}, "15550000002"))
+
+    def test_hermes_on_your_own_number_is_not_shared(self):
+        with mock.patch("builtins.input") as answer:
+            self.assertIsNone(onboard.ask_hermes({}, "15550000001"))
+            answer.assert_not_called()
+        (self.hermes_home / ".env").write_text("WHATSAPP_MODE=self-chat\n")
+        self.assertIsNone(onboard.ask_hermes({}, "15550000002"))
+
+    def test_sharing_is_offered_and_can_be_refused(self):
+        with mock.patch("builtins.input", return_value=""):
+            self.assertEqual(onboard.ask_hermes({}, "15550000002")["port"], 3100)
+        with mock.patch("builtins.input", return_value="n"):
+            self.assertIsNone(onboard.ask_hermes({}, "15550000002"))
+
+    def test_allowlist_is_read_from_config_and_env(self):
+        self.assertTrue(onboard.hermes_allows("15550000002"))
+        self.assertFalse(onboard.hermes_allows("15550000003"))
+        self.config["platforms.whatsapp.allow_from"] = "- 15550000003\n- 12345@lid"
+        self.assertTrue(onboard.hermes_allows("15550000003"))
+
+    def test_share_points_hermes_at_our_bridge_and_waits_for_it(self):
+        health = iter([{"status": "connected", "scriptHash": "old"},
+                       {"status": "connected", "scriptHash": onboard.bridge_hash()}])
+        with mock.patch.object(onboard, "call", lambda *a, **k: next(health)), \
+                mock.patch.object(onboard.time, "sleep"):
+            url = onboard.share_hermes({"port": 3100})
+        self.assertEqual(url, "http://127.0.0.1:3100")
+        self.assertEqual(self.config[onboard.HERMES_BRIDGE_KEY], str(onboard.BRIDGE_DIR / "bridge.js"))
+        self.assertIn(("hermes", "gateway", "restart"), self.commands)
+
+    def test_share_is_a_no_op_when_already_done(self):
+        self.config[onboard.HERMES_BRIDGE_KEY] = str(onboard.BRIDGE_DIR / "bridge.js")
+        ok = {"status": "connected", "scriptHash": onboard.bridge_hash()}
+        with mock.patch.object(onboard, "call", return_value=ok):
+            onboard.share_hermes({"port": 3100})
+        self.assertNotIn(("hermes", "gateway", "restart"), self.commands)
+
+    def test_unshare_puts_hermes_back(self):
+        self.config[onboard.HERMES_BRIDGE_KEY] = str(onboard.BRIDGE_DIR / "bridge.js")
+        self.assertTrue(onboard.hermes_runs_our_bridge())
+        onboard.unshare_hermes()
+        self.assertFalse(onboard.hermes_runs_our_bridge())
+        self.assertIn(("hermes", "gateway", "restart"), self.commands)
+
+    def test_no_bridge_unit_when_hermes_runs_it(self):
+        units = onboard.unit_texts("/usr/bin", own_bridge=False)
+        self.assertEqual(list(units), [onboard.SHEPHRD_UNIT])
+        self.assertNotIn(onboard.BRIDGE_UNIT, units[onboard.SHEPHRD_UNIT])
+        self.assertIn(onboard.BRIDGE_UNIT, onboard.unit_texts("/usr/bin"))
+
+
+class TestCallOverHttp(unittest.TestCase):
+    def test_call_reaches_a_url(self):
+        import http.server
+        import json
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"status": "connected", "path": self.path}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        res = onboard.call(f"http://127.0.0.1:{server.server_port}", "/health", timeout=5)
+        self.assertEqual(res, {"status": "connected", "path": "/health"})

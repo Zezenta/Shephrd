@@ -4,6 +4,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Setup
+- WhatsApp: if Hermes Agent already has WhatsApp linked to a bot number, setup offers to share it. Hermes runs Shephrd's bridge, so no second device has to be linked. `--uninstall` puts Hermes back on its own bridge.
+
 ### Documentation
 - A `docs/` folder: setup guides per platform, commands, dialogs, voice notes, configuration, troubleshooting and architecture.
 - `AGENTS.md` with instructions for AI coding agents working on the repository.
