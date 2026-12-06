@@ -27,6 +27,8 @@ Shephrd   ✅ Answered: Yes
 Claude     *Done.* Login allows 5 attempts per minute per IP; 42 tests pass.
 ```
 
+**Documentation:** setup guides for [WhatsApp](docs/setup-whatsapp.md), [Telegram](docs/setup-telegram.md) and [Discord](docs/setup-discord.md), [commands](docs/commands.md), [configuration](docs/configuration.md), [troubleshooting](docs/troubleshooting.md) and more in [docs/](docs/README.md).
+
 ## Features
 
 - **WhatsApp, Telegram or Discord**: a community with one group per agent, a group with one topic per agent, or a server with one channel per agent.
@@ -263,7 +265,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m unittest discover tests
 ```
 
-The tests need neither Herdr nor WhatsApp. CI runs them on Python 3.10 to 3.14, together with lint, the bridge's syntax check and ShellCheck. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [changelog](CHANGELOG.md).
+The tests need neither Herdr nor WhatsApp. CI runs them on Python 3.10 to 3.14, together with lint, the bridge's syntax check and ShellCheck. See [CONTRIBUTING.md](CONTRIBUTING.md), the [architecture](docs/architecture.md) and the [changelog](CHANGELOG.md).
 
 ## Disclaimer
 

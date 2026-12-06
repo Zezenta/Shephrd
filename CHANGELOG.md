@@ -4,6 +4,10 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Documentation
+- A `docs/` folder: setup guides per platform, commands, dialogs, voice notes, configuration, troubleshooting and architecture.
+- `AGENTS.md` with instructions for AI coding agents working on the repository.
+
 ## [0.1.0] - 2026-12-04
 
 First public release.
