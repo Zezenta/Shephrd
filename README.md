@@ -1,4 +1,9 @@
-# 🐑 Shephrd
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo/shephrd-mark-dark.svg">
+  <img src="assets/logo/shephrd-mark.svg" alt="" width="72">
+</picture>
+
+# Shephrd
 
 **Run your AI coding agents from WhatsApp, Telegram or Discord.**
 
