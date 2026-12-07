@@ -170,6 +170,14 @@ class DiscordClient(ChatClient):
             return {"error": f"HTTP {status}: {data.get('message') if isinstance(data, dict) else data}"}
         return {"success": True, "group": {"id": channel_chat_id(data["id"]), "subject": subject}}
 
+    async def rename_group(self, chat_id: str, subject: str) -> bool:
+        body = {"name": channel_name(subject), "topic": subject[:1024]}
+        try:
+            status, _ = await self._request("PATCH", f"/channels/{chat_id.removeprefix('dc:')}", body)
+        except (asyncio.TimeoutError, aiohttp.ClientError):
+            return False
+        return status == 200
+
     async def health_check(self) -> bool:
         if self._gateway_task and not self.connected:
             return False

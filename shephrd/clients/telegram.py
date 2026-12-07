@@ -155,6 +155,18 @@ class TelegramClient(ChatClient):
         thread = res["result"]["message_thread_id"]
         return {"success": True, "group": {"id": topic_chat_id(self.group_id, thread), "subject": subject}}
 
+    async def rename_group(self, chat_id: str, subject: str) -> bool:
+        group, thread = parse_chat_id(chat_id)
+        if not thread:
+            return False
+        try:
+            res = await self._call("editForumTopic", {
+                "chat_id": group, "message_thread_id": thread, "name": subject[:MAX_TOPIC_NAME],
+            })
+        except (asyncio.TimeoutError, aiohttp.ClientError):
+            return False
+        return bool(res.get("ok"))
+
     async def health_check(self) -> bool:
         try:
             return bool((await self._call("getMe", timeout=10)).get("ok"))

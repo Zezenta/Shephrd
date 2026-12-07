@@ -25,7 +25,7 @@ From the chat, `/ping`, `/metrics` and `/logs 50` tell you the same without the 
 
 ## No chat appears for an agent
 
-- **The folder is ignored.** Agents started in your home folder (or any folder in `SHEPHRD_IGNORED_CWDS`) get no chat. Open the agent in a project folder.
+- **The folder is ignored.** Agents started in your home folder (or any folder in `SHEPHRD_IGNORED_CWDS`) get no chat. Open the agent in a project folder, or rename its workspace in Herdr.
 - **The session is late.** Shephrd waits up to 20 seconds for a new agent to report its session, so it reconnects the right chat. OpenCode reports it only after the first prompt.
 - **Herdr's integrations are outdated.** `./onboard.py --check` lists them under *Recommended*; running `./onboard.py` updates them.
 - **Herdr is not running**, or Shephrd cannot reach its socket. `/metrics` shows "Herdr: not responding".

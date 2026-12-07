@@ -101,6 +101,10 @@ class WhatsAppClient(ChatClient):
             "communityJid": community_jid,
         })
 
+    async def rename_group(self, chat_id: str, subject: str) -> bool:
+        res = await self._post_json("/groups/subject", {"groupJid": chat_id, "subject": subject})
+        return bool(res.get("success"))
+
     async def send_message(self, chat_id: str, message: str, retries: int = 2) -> SendStatus:
         """Sends a message with sequential locking and rate-limiting to prevent flood bans."""
         async with self._send_lock:

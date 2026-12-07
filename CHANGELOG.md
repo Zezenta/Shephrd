@@ -7,6 +7,10 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ### Setup
 - WhatsApp: if Hermes Agent already has WhatsApp linked to a bot number, setup offers to share it. Hermes runs Shephrd's bridge, so no second device has to be linked. `--uninstall` puts Hermes back on its own bridge.
 
+### Chats
+- Renaming a workspace in Herdr renames its agents' chats (WhatsApp group, Telegram topic, Discord channel). WhatsApp needs the updated bridge: restart it.
+- An agent started in an ignored folder (your home, by default) gets a chat when its workspace has a name of your own.
+
 ### Documentation
 - A `docs/` folder: setup guides per platform, commands, dialogs, voice notes, configuration, troubleshooting and architecture.
 - `AGENTS.md` with instructions for AI coding agents working on the repository.

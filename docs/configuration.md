@@ -51,7 +51,7 @@ The bridge has its own file, `~/.config/herdr/shephrd-bridge.env`, which setup w
 
 | Variable | Default | |
 |---|---|---|
-| `SHEPHRD_IGNORED_CWDS` | `~` | Folders whose agents never get a chat, comma separated. Only those exact folders, not their subfolders. |
+| `SHEPHRD_IGNORED_CWDS` | `~` | Folders whose agents get no chat, comma separated. Only those exact folders, not their subfolders. A workspace you renamed in Herdr gets its chat anyway. |
 | `SHEPHRD_DISABLED_COMMANDS` | | Commands refused, with their aliases, e.g. `sh`. See [Commands](commands.md). |
 | `SHEPHRD_SESSION_WAIT` | `20` | Seconds to wait for a new agent to report its session before giving it a chat. |
 | `SHEPHRD_IMAGE_WAIT` | `5` | Quiet seconds before images (and the text sent after them) go to the agent as one prompt. |

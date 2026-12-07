@@ -70,6 +70,10 @@ class ChatClient:
         """Creates an agent's group. Returns {"success": True, "group": {"id": ...}} or {"error": ...}."""
         raise NotImplementedError
 
+    async def rename_group(self, chat_id: str, subject: str) -> bool:
+        """Renames an agent's group, when its Herdr workspace is renamed. True if it worked."""
+        return False
+
     async def get_groups(self) -> dict:
         """Existing groups, to reuse one with the same name: {"success": True, "groups": {id: {...}}}."""
         return {"success": True, "groups": {}}

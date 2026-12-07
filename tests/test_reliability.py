@@ -107,6 +107,65 @@ class TestHerdrOutage(_Case):
         self.assertEqual(self.entry["status"], "online")
 
 
+class TestWorkspaceName(_Case):
+    """Groups are named after the Herdr workspace, and follow it when it is renamed."""
+    KEY = "claude:s"
+
+    def setUp(self):
+        super().setUp()
+        agents = self.coord.registry.data["agents"]
+        agents.clear()
+        self.entry.update(fingerprint=self.KEY, session_id="s", tab_id="w16:t1", workspace_id="w16",
+                          workspace="proj", group_name="📁 proj (Claude)", status="online",
+                          active_pane_id="w16:p1")
+        agents[self.KEY] = self.entry
+        self.coord.check_bridge_health = AsyncMock()
+        self.coord.chat.get_groups = AsyncMock(return_value={"success": True, "groups": {}})
+        self.coord.chat.create_community_group = AsyncMock(return_value={"group": {"id": "new@g.us"}})
+        self.coord.chat.rename_group = AsyncMock(return_value=True)
+
+    async def tick(self, label, cwd=None):
+        self.coord.herdr.get_snapshot = AsyncMock(return_value={
+            "workspaces": [{"workspace_id": "w16", "label": label}],
+            "tabs": [{"tab_id": "w16:t1", "workspace_id": "w16", "number": 1}],
+        })
+        agent = {"workspace_id": "w16", "tab_id": "w16:t1", "pane_id": "w16:p1", "agent": "claude",
+                 "cwd": cwd or self.tmp, "agent_session": {"value": "s"}}
+        self.coord.herdr.list_agents = AsyncMock(return_value=[agent])
+        with patch_coordinator("fetch_recent_history", AsyncMock(return_value=[])):
+            await self.coord.sync_agents()
+
+    async def test_renamed_workspace_renames_the_group(self):
+        await self.tick("proj")
+        self.coord.chat.rename_group.assert_not_called()
+        await self.tick("Polsklaude")
+        self.coord.chat.rename_group.assert_awaited_once_with(self.entry["group_jid"], "📁 Polsklaude (Claude)")
+        self.assertEqual((self.entry["group_name"], self.entry["workspace"]), ("📁 Polsklaude (Claude)", "Polsklaude"))
+        await self.tick("Polsklaude")
+        self.coord.chat.rename_group.assert_awaited_once()
+
+    async def test_tab_part_of_the_title_is_kept(self):
+        self.entry["group_name"] = "📁 proj · analyze (Claude)"
+        await self.tick("data")
+        self.assertEqual(self.entry["group_name"], "📁 data · analyze (Claude)")
+
+    async def test_failed_rename_waits_before_trying_again(self):
+        self.coord.chat.rename_group.return_value = False
+        await self.tick("new")
+        await self.tick("new")
+        self.coord.chat.rename_group.assert_awaited_once()
+        self.assertEqual(self.entry["workspace"], "proj")
+
+    async def test_named_workspace_in_the_home_folder_gets_a_group(self):
+        self.coord.registry.data["agents"].clear()
+        with patch_coordinator("IGNORED_CWDS", {os.path.realpath(self.tmp)}):
+            await self.tick(os.path.basename(self.tmp))
+            self.coord.chat.create_community_group.assert_not_called()
+            await self.tick("Polsklaude")
+        self.coord.chat.create_community_group.assert_awaited_once()
+        self.assertEqual(self.coord.chat.create_community_group.call_args.kwargs["subject"], "📁 Polsklaude (Claude)")
+
+
 class TestSessionWait(_Case):
     KEY = "claude:s"
 

@@ -62,6 +62,7 @@ class ShephrdCoordinator(CommandHandlers, GroupSync, HistorySync, InboundMessage
         self.bridge_connected = True
         self.last_bridge_check = 0
         self._group_create_backoff = {}  # fingerprint -> (failures, next_attempt_ts)
+        self._group_rename_retry_at = {}  # group id -> when to try a failed rename again
         self._send_backoff = {}  # group_jid -> (failures, next_attempt_ts)
         self.herdr_connected = True
         self._bg_tasks: set[asyncio.Task] = set()

@@ -31,7 +31,7 @@ On WhatsApp, Shephrd is **a second WhatsApp account** (the bot) linked to your c
 
 When it prints `🐑 Done`, open an agent in Herdr inside a project folder. Its group appears within seconds, named after the folder and the agent, e.g. `📁 api (Claude)`. Split panes and tabs get their own groups, e.g. `📁 api · Tab 2 (Claude)`.
 
-Your home folder is ignored on purpose: agents started there get no group. See `SHEPHRD_IGNORED_CWDS` in [Configuration](configuration.md).
+Your home folder is ignored on purpose: agents started there get no group, unless you give their Herdr workspace a name of your own. See `SHEPHRD_IGNORED_CWDS` in [Configuration](configuration.md).
 
 ## Already using Hermes Agent
 

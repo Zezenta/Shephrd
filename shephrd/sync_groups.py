@@ -12,6 +12,8 @@ from shephrd.config import COMMUNITY_JID, IGNORED_CWDS, USER_PHONE, SESSION_WAIT
 
 from shephrd.constants import SESSION_AGENT_KINDS
 
+RENAME_RETRY_SECONDS = 300
+
 logger = logging.getLogger("shephrd.coordinator")
 
 
@@ -97,6 +99,20 @@ def generate_agent_group_title(
 
 
 
+def has_own_name(label: str | None, cwd: str) -> bool:
+    """Whether a workspace was named by you, rather than after its folder."""
+    label = (label or "").strip()
+    return bool(label) and label not in ("~", os.path.basename(os.path.realpath(cwd)) if cwd else "")
+
+
+def renamed_title(title: str, old_label: str, new_label: str) -> str | None:
+    """The group title with the workspace renamed, keeping the tab, pane and agent parts."""
+    prefix = "📁 "
+    if title.startswith(prefix + old_label):
+        return prefix + new_label + title[len(prefix + old_label):]
+    return None
+
+
 class GroupSync:
     def compute_fingerprint(self, agent_dict: dict, workspace_dict: dict = None) -> str:
         """Computes a stable fingerprint for an agent."""
@@ -112,6 +128,30 @@ class GroupSync:
         return f"{agent_kind}:{cwd}:{tab_id}"
 
     generate_agent_group_title = staticmethod(generate_agent_group_title)
+
+    async def _follow_workspace_name(self, entry: dict, ws_label: str):
+        """Renames the agent's group when its Herdr workspace was renamed."""
+        old_label = entry.get("workspace")
+        if not old_label:
+            entry["workspace"] = ws_label           # entries from before this was stored
+            self.registry.save()
+            return
+        if old_label == ws_label:
+            return
+        jid = entry.get("group_jid")
+        if not jid or time.time() < self._group_rename_retry_at.get(jid, 0):
+            return
+        title = renamed_title(entry.get("group_name") or "", old_label, ws_label)
+        if not title or await self.chat.rename_group(jid, title):
+            self._group_rename_retry_at.pop(jid, None)
+            if title:
+                logger.info(f"Workspace '{old_label}' is now '{ws_label}': renamed its group to '{title}'.")
+                entry["group_name"] = title
+            entry["workspace"] = ws_label
+            self.registry.save()
+        else:
+            logger.warning(f"Could not rename group {jid} to '{title}'; trying again later.")
+            self._group_rename_retry_at[jid] = time.time() + RENAME_RETRY_SECONDS
 
     def find_existing_agent_entry(
         self,
@@ -263,9 +303,12 @@ class GroupSync:
 
             fp = self.compute_fingerprint(agent, ws)
 
-            # Ignore sessions started in ignored folders (home by default) or blacklisted fingerprints
+            # Ignore sessions started in ignored folders (home by default) or blacklisted fingerprints.
+            # A workspace you named yourself counts as a project wherever its agent runs.
             ignored_fps = self.registry.data.get("ignored_fingerprints", [])
-            if (cwd and os.path.realpath(cwd) in IGNORED_CWDS) or ws_label == "~":
+            if ws_label == "~":
+                continue
+            if cwd and os.path.realpath(cwd) in IGNORED_CWDS and not has_own_name(ws.get("label"), cwd):
                 continue
             if (
                 fp in ignored_fps
@@ -318,6 +361,8 @@ class GroupSync:
                     existing["session_id"] = sess_val
                     # Pre-seed existing messages from the new session as known so they aren't replayed
                     await self.seed_known_history(existing)
+
+                await self._follow_workspace_name(existing, ws_label)
 
                 if existing.get("active_pane_id") != pane_id or existing.get("status") == "offline":
                     old_status = existing.get("status")

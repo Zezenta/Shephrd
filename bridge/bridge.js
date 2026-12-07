@@ -1221,6 +1221,23 @@ app.post('/community/create-group', async (req, res) => {
   }
 });
 
+// Renames a group: Shephrd keeps each group named after its Herdr workspace
+app.post('/groups/subject', async (req, res) => {
+  if (!sock || connectionState !== 'connected') {
+    return res.status(503).json({ error: 'Not connected to WhatsApp' });
+  }
+  const { groupJid, subject } = req.body;
+  if (!groupJid || !subject) {
+    return res.status(400).json({ error: 'groupJid and subject are required' });
+  }
+  try {
+    await sock.groupUpdateSubject(groupJid, subject);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/community/link-group', async (req, res) => {
   if (!sock || connectionState !== 'connected') {
     return res.status(503).json({ error: 'Not connected to WhatsApp' });

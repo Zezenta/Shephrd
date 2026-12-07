@@ -87,7 +87,7 @@ The installer downloads Shephrd to `~/.local/share/shephrd/app` and starts the g
 - **Telegram**: asks for the token of a bot made with [@BotFather](https://t.me/BotFather). You create a group, turn on *Topics*, make the bot an admin allowed to manage topics and send `/shephrd` there; that message tells Shephrd the group and who you are.
 - **Discord**: asks for a bot token (create an application in the [Developer Portal](https://discord.com/developers/applications) and turn on *Message Content Intent*), gives you the link to add the bot to your server, and creates a private category only you and the bot can see.
 
-Then open an agent in Herdr inside a project folder. Its chat appears within seconds. Your home folder is ignored on purpose (`SHEPHRD_IGNORED_CWDS`).
+Then open an agent in Herdr inside a project folder. Its chat appears within seconds. Your home folder is ignored on purpose (`SHEPHRD_IGNORED_CWDS`), unless you name the agent's workspace in Herdr. Each chat is named after its workspace, and follows it when you rename it.
 
 It installs the latest release. Run the same command again to update; setup keeps every step already done. To remove Shephrd, run `./onboard.py --uninstall` in `~/.local/share/shephrd/app`: it stops the services and, if you confirm, deletes the settings and data.
 
