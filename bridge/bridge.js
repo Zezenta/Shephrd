@@ -1221,6 +1221,26 @@ app.post('/community/create-group', async (req, res) => {
   }
 });
 
+// Makes people admins of a group or of the community, so the human can change its photo,
+// name or settings too, and not only the bot
+app.post('/groups/promote', async (req, res) => {
+  if (!sock || connectionState !== 'connected') {
+    return res.status(503).json({ error: 'Not connected to WhatsApp' });
+  }
+  const { groupJid, participants, community } = req.body;
+  if (!groupJid || !Array.isArray(participants) || !participants.length) {
+    return res.status(400).json({ error: 'groupJid and participants are required' });
+  }
+  try {
+    const update = community ? sock.communityParticipantsUpdate : sock.groupParticipantsUpdate;
+    const results = await update(groupJid, participants, 'promote');
+    const ok = results.every((r) => String(r.status) === '200');
+    res.json({ success: ok, results });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Renames a group: Shephrd keeps each group named after its Herdr workspace
 app.post('/groups/subject', async (req, res) => {
   if (!sock || connectionState !== 'connected') {

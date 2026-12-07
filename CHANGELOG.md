@@ -9,6 +9,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ### Chats
 - Renaming a workspace in Herdr renames its agents' chats (WhatsApp group, Telegram topic, Discord channel). WhatsApp needs the updated bridge: restart it.
+- WhatsApp: you are made an admin of the community and of every agent's group, not only the bot, so you can change photos, names and settings yourself. Existing groups too, the next time Shephrd starts with the updated bridge.
 - An agent started in an ignored folder (your home, by default) gets a chat when its workspace has a name of your own.
 
 ### Documentation

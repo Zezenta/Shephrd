@@ -101,6 +101,12 @@ class WhatsAppClient(ChatClient):
             "communityJid": community_jid,
         })
 
+    async def make_admin(self, chat_id: str, participants: list[str], community: bool = False) -> bool:
+        res = await self._post_json("/groups/promote", {
+            "groupJid": chat_id, "participants": participants, "community": community,
+        })
+        return bool(res.get("success"))
+
     async def rename_group(self, chat_id: str, subject: str) -> bool:
         res = await self._post_json("/groups/subject", {"groupJid": chat_id, "subject": subject})
         return bool(res.get("success"))

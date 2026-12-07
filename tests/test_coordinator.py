@@ -30,7 +30,9 @@ def make_coordinator() -> ShephrdCoordinator:
     fd, path = tempfile.mkstemp(suffix=".json", dir=_tmpdir.name)
     os.close(fd)
     os.remove(path)
-    return ShephrdCoordinator(registry_file=path)
+    coord = ShephrdCoordinator(registry_file=path)
+    coord.chat.make_admin = mock.AsyncMock(return_value=True)  # no real bridge in tests
+    return coord
 
 
 class TestCoordinatorCommands(unittest.TestCase):

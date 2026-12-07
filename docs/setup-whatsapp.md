@@ -29,7 +29,9 @@ On WhatsApp, Shephrd is **a second WhatsApp account** (the bot) linked to your c
 9. **Link the bot.** A QR code appears in the terminal. On **the bot's phone**, open WhatsApp → *Linked devices* → *Link a device* and scan it.
 10. Setup starts the bridge (`shephrd-bridge`), creates the community, finds your WhatsApp LID (an internal id WhatsApp also uses for you), and starts `shephrd`.
 
-When it prints `🐑 Done`, open an agent in Herdr inside a project folder. Its group appears within seconds, named after the folder and the agent, e.g. `📁 api (Claude)`. Split panes and tabs get their own groups, e.g. `📁 api · Tab 2 (Claude)`.
+When it prints `🐑 Done`, open an agent in Herdr inside a project folder. Its group appears within seconds, named after the Herdr workspace and the agent, e.g. `📁 api (Claude)`. Split panes and tabs get their own groups, e.g. `📁 api · Tab 2 (Claude)`. Rename the workspace and the group follows.
+
+You are an admin of the community and of every group, like the bot, so you can change their photos, names and settings.
 
 Your home folder is ignored on purpose: agents started there get no group, unless you give their Herdr workspace a name of your own. See `SHEPHRD_IGNORED_CWDS` in [Configuration](configuration.md).
 

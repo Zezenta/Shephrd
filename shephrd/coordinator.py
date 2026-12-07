@@ -62,6 +62,7 @@ class ShephrdCoordinator(CommandHandlers, GroupSync, HistorySync, InboundMessage
         self.bridge_connected = True
         self.last_bridge_check = 0
         self._group_create_backoff = {}  # fingerprint -> (failures, next_attempt_ts)
+        self._admins_checked = False  # the human made admin of existing groups, once per run
         self._group_rename_retry_at = {}  # group id -> when to try a failed rename again
         self._send_backoff = {}  # group_jid -> (failures, next_attempt_ts)
         self.herdr_connected = True
@@ -151,6 +152,9 @@ class ShephrdCoordinator(CommandHandlers, GroupSync, HistorySync, InboundMessage
                 self.bridge_connected = True
             # Always ensure webhook registration is active in case bridge process restarted in background
             await self.chat.register_webhook(authenticated_webhook_url())
+            if not self._admins_checked:
+                self._admins_checked = True
+                self._spawn(self.ensure_human_admin())
         else:
             if self.bridge_connected:
                 logger.warning(f"{PLATFORM_NAME} is unreachable.")

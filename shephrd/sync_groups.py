@@ -129,6 +129,27 @@ class GroupSync:
 
     generate_agent_group_title = staticmethod(generate_agent_group_title)
 
+    async def ensure_human_admin(self):
+        """Makes the human an admin of the community and of every agent's group, once each,
+        so they can change photos, names and settings themselves."""
+        if not USER_PHONE:
+            return
+        done = set(self.registry.data.get("human_admin_of", []))
+        groups = [(e.get("group_jid"), False) for e in self.registry.data.get("agents", {}).values()]
+        # The community last: you are only in it once you are in one of its groups
+        groups.append((COMMUNITY_JID, True))
+        changed = False
+        for jid, community in groups:
+            if not jid or jid in done:
+                continue
+            if await self.chat.make_admin(jid, [USER_PHONE], community=community):
+                done.add(jid)
+                changed = True
+                logger.info(f"You are now an admin of {'the community' if community else jid}.")
+        if changed:
+            self.registry.data["human_admin_of"] = sorted(done)
+            self.registry.save()
+
     async def _follow_workspace_name(self, entry: dict, ws_label: str):
         """Renames the agent's group when its Herdr workspace was renamed."""
         old_label = entry.get("workspace")
@@ -455,6 +476,7 @@ class GroupSync:
                     }
                     self.registry.register_agent(fp, entry)
                     self._group_create_backoff.pop(fp, None)
+                    await self.ensure_human_admin()
 
                     await self.chat.send_message(
                         group_jid,
