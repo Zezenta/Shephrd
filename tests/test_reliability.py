@@ -35,7 +35,7 @@ class _Case(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = tmp.name
         self.coord = ShephrdCoordinator(registry_file=os.path.join(tmp.name, "reg.json"))
-        self.coord.chat.make_admin = AsyncMock(return_value=True)  # no real bridge in tests
+        self.coord.chat.make_admin = AsyncMock(return_value="done")  # no real bridge in tests
         wa = self.coord.chat
         wa._min_send_interval = 0
         wa.send_typing = AsyncMock(return_value=True)
@@ -177,7 +177,7 @@ class TestHumanAdmin(_Case):
         self.addCleanup(patcher.stop)
 
     async def test_community_and_groups_once_each(self):
-        self.coord.chat.make_admin = AsyncMock(return_value=True)
+        self.coord.chat.make_admin = AsyncMock(return_value="done")
         with patch_coordinator("USER_PHONE", "1@s.whatsapp.net"), patch_coordinator("COMMUNITY_JID", "c@g.us"):
             await self.coord.ensure_human_admin()
             await self.coord.ensure_human_admin()
@@ -185,12 +185,19 @@ class TestHumanAdmin(_Case):
         self.assertEqual(calls, [(self.entry["group_jid"], False), ("c@g.us", True)])
 
     async def test_stops_at_the_first_failure_and_tries_again_later(self):
-        self.coord.chat.make_admin = AsyncMock(return_value=False)
+        self.coord.chat.make_admin = AsyncMock(return_value="later")
         with patch_coordinator("USER_PHONE", "1@s.whatsapp.net"), patch_coordinator("COMMUNITY_JID", "c@g.us"):
             self.assertFalse(await self.coord.ensure_human_admin())
             self.assertFalse(await self.coord.ensure_human_admin())
         self.assertEqual(self.coord.chat.make_admin.await_count, 2)
         self.assertNotIn("human_admin_of", self.coord.registry.data)
+
+    async def test_forbidden_group_is_skipped_for_good(self):
+        self.coord.chat.make_admin = AsyncMock(side_effect=["never", "done", "done"])
+        with patch_coordinator("USER_PHONE", "1@s.whatsapp.net"), patch_coordinator("COMMUNITY_JID", "c@g.us"):
+            self.assertTrue(await self.coord.ensure_human_admin())
+            self.assertTrue(await self.coord.ensure_human_admin())
+        self.assertEqual(self.coord.chat.make_admin.await_count, 2)
 
 
 class TestSessionWait(_Case):

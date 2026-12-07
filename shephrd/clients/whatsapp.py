@@ -101,11 +101,17 @@ class WhatsAppClient(ChatClient):
             "communityJid": community_jid,
         })
 
-    async def make_admin(self, chat_id: str, participants: list[str], community: bool = False) -> bool:
+    async def make_admin(self, chat_id: str, participants: list[str], community: bool = False) -> str:
         res = await self._post_json("/groups/promote", {
             "groupJid": chat_id, "participants": participants, "community": community,
         })
-        return bool(res.get("success"))
+        if res.get("success"):
+            return "done"
+        error = str(res.get("error") or "")
+        # The bot is not an admin there any more, or the group is gone
+        if any(word in error for word in ("forbidden", "item-not-found", "not-authorized")):
+            return "never"
+        return "later"
 
     async def rename_group(self, chat_id: str, subject: str) -> bool:
         res = await self._post_json("/groups/subject", {"groupJid": chat_id, "subject": subject})

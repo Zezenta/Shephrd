@@ -25,7 +25,7 @@ class _CoordinatorCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.coord = ShephrdCoordinator(registry_file=os.path.join(self.tmp.name, "reg.json"))
-        self.coord.chat.make_admin = AsyncMock(return_value=True)  # no real bridge in tests
+        self.coord.chat.make_admin = AsyncMock(return_value="done")  # no real bridge in tests
         self.sent = []
 
         async def send(jid, text, retries=2):

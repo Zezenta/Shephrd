@@ -31,7 +31,7 @@ def make_coordinator() -> ShephrdCoordinator:
     os.close(fd)
     os.remove(path)
     coord = ShephrdCoordinator(registry_file=path)
-    coord.chat.make_admin = mock.AsyncMock(return_value=True)  # no real bridge in tests
+    coord.chat.make_admin = mock.AsyncMock(return_value="done")  # no real bridge in tests
     return coord
 
 

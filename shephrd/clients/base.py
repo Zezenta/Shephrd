@@ -70,10 +70,11 @@ class ChatClient:
         """Creates an agent's group. Returns {"success": True, "group": {"id": ...}} or {"error": ...}."""
         raise NotImplementedError
 
-    async def make_admin(self, chat_id: str, participants: list[str], community: bool = False) -> bool:
-        """Makes the human an admin of a group or of the community. Platforms where the
-        human already owns the chats have nothing to do."""
-        return True
+    async def make_admin(self, chat_id: str, participants: list[str], community: bool = False) -> str:
+        """Makes the human an admin of a group or of the community: "done", "later" (try
+        again in a while) or "never" (the bot cannot, e.g. it is no longer admin there).
+        Platforms where the human already owns the chats have nothing to do."""
+        return "done"
 
     async def rename_group(self, chat_id: str, subject: str) -> bool:
         """Renames an agent's group, when its Herdr workspace is renamed. True if it worked."""

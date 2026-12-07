@@ -149,12 +149,17 @@ class GroupSync:
             for i, (jid, community) in enumerate(todo):
                 if i:
                     await asyncio.sleep(ADMIN_PACE_SECONDS)
-                if not await self.chat.make_admin(jid, [USER_PHONE], community=community):
+                result = await self.chat.make_admin(jid, [USER_PHONE], community=community)
+                if result == "later":
                     return False
-                done.add(jid)
+                done.add(jid)   # "never" too: asking again would not help
                 self.registry.data["human_admin_of"] = sorted(done)
                 self.registry.save()
-                logger.info(f"You are now an admin of {'the community' if community else jid}.")
+                what = "the community" if community else jid
+                if result == "done":
+                    logger.info(f"You are now an admin of {what}.")
+                else:
+                    logger.info(f"Could not make you an admin of {what}: the bot is no longer allowed to.")
             return True
         finally:
             self._admins_running = False
@@ -485,7 +490,7 @@ class GroupSync:
                     }
                     self.registry.register_agent(fp, entry)
                     self._group_create_backoff.pop(fp, None)
-                    if USER_PHONE and await self.chat.make_admin(group_jid, [USER_PHONE]):
+                    if USER_PHONE and await self.chat.make_admin(group_jid, [USER_PHONE]) != "later":
                         done = self.registry.data.setdefault("human_admin_of", [])
                         done.append(group_jid)
                         self.registry.save()
