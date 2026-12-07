@@ -62,7 +62,8 @@ class ShephrdCoordinator(CommandHandlers, GroupSync, HistorySync, InboundMessage
         self.bridge_connected = True
         self.last_bridge_check = 0
         self._group_create_backoff = {}  # fingerprint -> (failures, next_attempt_ts)
-        self._admins_checked = False  # the human made admin of existing groups, once per run
+        self._admins_next_at = 0.0  # when to make the human admin of the groups still missing
+        self._admins_running = False
         self._group_rename_retry_at = {}  # group id -> when to try a failed rename again
         self._send_backoff = {}  # group_jid -> (failures, next_attempt_ts)
         self.herdr_connected = True
@@ -142,6 +143,11 @@ class ShephrdCoordinator(CommandHandlers, GroupSync, HistorySync, InboundMessage
             "commands_executed": self.commands_executed,
         }
 
+    async def _admin_sweep(self):
+        """Makes the human admin of every group; what fails is tried again in a while."""
+        done = await self.ensure_human_admin()
+        self._admins_next_at = float("inf") if done else time.time() + 900
+
     async def check_bridge_health(self) -> bool:
         """Verifies WhatsApp Bridge connectivity and ensures webhook is actively registered."""
         self.last_bridge_check = time.time()
@@ -152,9 +158,9 @@ class ShephrdCoordinator(CommandHandlers, GroupSync, HistorySync, InboundMessage
                 self.bridge_connected = True
             # Always ensure webhook registration is active in case bridge process restarted in background
             await self.chat.register_webhook(authenticated_webhook_url())
-            if not self._admins_checked:
-                self._admins_checked = True
-                self._spawn(self.ensure_human_admin())
+            if time.time() >= self._admins_next_at:
+                self._admins_next_at = float("inf")
+                self._spawn(self._admin_sweep())
         else:
             if self.bridge_connected:
                 logger.warning(f"{PLATFORM_NAME} is unreachable.")

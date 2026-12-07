@@ -170,6 +170,12 @@ class TestWorkspaceName(_Case):
 class TestHumanAdmin(_Case):
     """The human is made an admin of the community and of every group, once each."""
 
+    def setUp(self):
+        super().setUp()
+        patcher = patch_coordinator("ADMIN_PACE_SECONDS", 0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     async def test_community_and_groups_once_each(self):
         self.coord.chat.make_admin = AsyncMock(return_value=True)
         with patch_coordinator("USER_PHONE", "1@s.whatsapp.net"), patch_coordinator("COMMUNITY_JID", "c@g.us"):
@@ -178,12 +184,12 @@ class TestHumanAdmin(_Case):
         calls = [(c.args[0], c.kwargs["community"]) for c in self.coord.chat.make_admin.await_args_list]
         self.assertEqual(calls, [(self.entry["group_jid"], False), ("c@g.us", True)])
 
-    async def test_failure_is_tried_again_next_time(self):
+    async def test_stops_at_the_first_failure_and_tries_again_later(self):
         self.coord.chat.make_admin = AsyncMock(return_value=False)
         with patch_coordinator("USER_PHONE", "1@s.whatsapp.net"), patch_coordinator("COMMUNITY_JID", "c@g.us"):
-            await self.coord.ensure_human_admin()
-            await self.coord.ensure_human_admin()
-        self.assertEqual(self.coord.chat.make_admin.await_count, 4)
+            self.assertFalse(await self.coord.ensure_human_admin())
+            self.assertFalse(await self.coord.ensure_human_admin())
+        self.assertEqual(self.coord.chat.make_admin.await_count, 2)
         self.assertNotIn("human_admin_of", self.coord.registry.data)
 
 

@@ -4,6 +4,7 @@ Finds the agents running in Herdr and gives each one its WhatsApp group.
 Part of ShephrdCoordinator, which brings these mixins together.
 """
 
+import asyncio
 import logging
 import os
 import time
@@ -13,6 +14,7 @@ from shephrd.config import COMMUNITY_JID, IGNORED_CWDS, USER_PHONE, SESSION_WAIT
 from shephrd.constants import SESSION_AGENT_KINDS
 
 RENAME_RETRY_SECONDS = 300
+ADMIN_PACE_SECONDS = 3      # between promotions: WhatsApp answers rate-overlimit to bursts
 
 logger = logging.getLogger("shephrd.coordinator")
 
@@ -129,26 +131,33 @@ class GroupSync:
 
     generate_agent_group_title = staticmethod(generate_agent_group_title)
 
-    async def ensure_human_admin(self):
+    async def ensure_human_admin(self) -> bool:
         """Makes the human an admin of the community and of every agent's group, once each,
-        so they can change photos, names and settings themselves."""
-        if not USER_PHONE:
-            return
-        done = set(self.registry.data.get("human_admin_of", []))
-        groups = [(e.get("group_jid"), False) for e in self.registry.data.get("agents", {}).values()]
-        # The community last: you are only in it once you are in one of its groups
-        groups.append((COMMUNITY_JID, True))
-        changed = False
-        for jid, community in groups:
-            if not jid or jid in done:
-                continue
-            if await self.chat.make_admin(jid, [USER_PHONE], community=community):
+        so they can change photos, names and settings themselves. Slowly, and it stops at
+        the first failure (usually WhatsApp's rate limit). True when nothing is left to do."""
+        if not USER_PHONE or self._admins_running:
+            return not USER_PHONE
+        self._admins_running = True
+        try:
+            done = set(self.registry.data.get("human_admin_of", []))
+            agents = sorted(self.registry.data.get("agents", {}).values(),
+                            key=lambda e: e.get("status") != "online")   # live agents' groups first
+            groups = list(dict.fromkeys((e.get("group_jid"), False) for e in agents))
+            # The community last: you are only in it once you are in one of its groups
+            groups.append((COMMUNITY_JID, True))
+            todo = [(jid, community) for jid, community in groups if jid and jid not in done]
+            for i, (jid, community) in enumerate(todo):
+                if i:
+                    await asyncio.sleep(ADMIN_PACE_SECONDS)
+                if not await self.chat.make_admin(jid, [USER_PHONE], community=community):
+                    return False
                 done.add(jid)
-                changed = True
+                self.registry.data["human_admin_of"] = sorted(done)
+                self.registry.save()
                 logger.info(f"You are now an admin of {'the community' if community else jid}.")
-        if changed:
-            self.registry.data["human_admin_of"] = sorted(done)
-            self.registry.save()
+            return True
+        finally:
+            self._admins_running = False
 
     async def _follow_workspace_name(self, entry: dict, ws_label: str):
         """Renames the agent's group when its Herdr workspace was renamed."""
@@ -476,7 +485,12 @@ class GroupSync:
                     }
                     self.registry.register_agent(fp, entry)
                     self._group_create_backoff.pop(fp, None)
-                    await self.ensure_human_admin()
+                    if USER_PHONE and await self.chat.make_admin(group_jid, [USER_PHONE]):
+                        done = self.registry.data.setdefault("human_admin_of", [])
+                        done.append(group_jid)
+                        self.registry.save()
+                    # The community too, once you are in it through this group
+                    self._admins_next_at = min(self._admins_next_at, time.time() + 5)
 
                     await self.chat.send_message(
                         group_jid,
