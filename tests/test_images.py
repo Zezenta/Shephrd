@@ -181,7 +181,14 @@ class TestDeliveryPerAgent(unittest.IsolatedAsyncioTestCase):
         self.calls = []
         self.c = HerdrClient("/nope")
 
+        self.statuses = []   # what `herdr agent list` answers, one per call; none: unreadable
+
         async def cli(*args, **kw):
+            if args[:2] == ("agent", "list"):
+                if not self.statuses:
+                    return 1, "", ""
+                status = self.statuses.pop(0)
+                return 0, json.dumps({"result": {"agents": [{"pane_id": "p", "agent_status": status}]}}), ""
             self.calls.append(args)
             return 0, "", ""
 
@@ -225,6 +232,15 @@ class TestDeliveryPerAgent(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [("prompt", image_prompt_text("hermes", ["/a.jpg", "/b.jpg"], "x"), False)])
         self.assertIn("/b.jpg", calls[0][1])
         self.assertFalse(calls[0][1].startswith("/"))
+
+    async def test_enter_is_pressed_again_if_the_agent_did_not_start(self):
+        self.statuses = ["idle"] * 20
+        calls = await self.run_kind("claude", "x")
+        self.assertEqual(calls[-1], ("agent", "send-keys", "p", "enter"))
+
+    async def test_no_second_enter_once_the_agent_works(self):
+        self.statuses = ["idle", "idle", "working"]
+        self.assertEqual(await self.run_kind("claude", "x"), [("prompt", "/a.jpg\n/b.jpg\nx", False)])
 
     async def test_failed_paste_submits_nothing(self):
         self.c._run_cli = AsyncMock(return_value=(1, "", "gone"))

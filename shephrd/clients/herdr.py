@@ -18,6 +18,10 @@ CLI_TIMEOUT_SECONDS = 10.0
 IMAGE_PASTE_SETTLE_SECONDS = 1.0
 IMAGE_PASTE_SETTLE_PER_IMAGE = 0.25
 DEFAULT_IMAGE_TEXT = "See the attached images."
+# An agent still reading pasted images can swallow the Enter that submits them: if it has not
+# started working this long after, Enter is pressed again
+SUBMIT_CHECK_SECONDS = 5.0
+SUBMIT_CHECK_STEP = 0.5
 
 # Keys sent in one go are partly lost by agents' dialogs: they go one at a time
 KEY_GAP_SECONDS = 0.3
@@ -137,10 +141,41 @@ class HerdrClient:
             logger.error(f"Error prompting agent {target}: {e}")
             return False
 
+    async def agent_status(self, target: str) -> str | None:
+        """The agent_status of one pane, or None when it cannot be read."""
+        for agent in await self.list_agents() or []:
+            if agent.get("pane_id") == target:
+                return agent.get("agent_status")
+        return None
+
     async def prompt_agent_with_images(
         self, target: str, agent_kind: str | None, images: list[str], text: str
     ) -> bool:
         """Submits text with images attached the way the agent does when they are pasted into it."""
+        before = await self.agent_status(target)
+        if not await self._prompt_with_images(target, agent_kind, images, text):
+            return False
+        await self._make_sure_submitted(target, before)
+        return True
+
+    async def _make_sure_submitted(self, target: str, before: str | None):
+        """Presses Enter again if the agent did not start: the first one came while it was
+        still reading the images, and stayed in its input box."""
+        if before is None:
+            return
+        waited = 0.0
+        while waited < SUBMIT_CHECK_SECONDS:
+            await asyncio.sleep(SUBMIT_CHECK_STEP)
+            waited += SUBMIT_CHECK_STEP
+            status = await self.agent_status(target)
+            if status is None or status != before or status in ("working", "blocked"):
+                return
+        logger.info(f"Agent in {target} did not start after the images were pasted; pressing Enter again.")
+        await self.send_keys_agent(target, "enter")
+
+    async def _prompt_with_images(
+        self, target: str, agent_kind: str | None, images: list[str], text: str
+    ) -> bool:
         prompt = image_prompt_text(agent_kind, images, text)
         if agent_kind == "claude":
             # Image paths, one per line and before the text, become attachments in a single paste
