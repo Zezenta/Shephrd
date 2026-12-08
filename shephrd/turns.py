@@ -111,8 +111,7 @@ class TurnWatcher:
                     first=status == "blocked" and prev_status != "blocked",
                 )
             elif status == "working":
-                self._dialogs.pop(group_jid, None)
-                self._dialog_first_seen.pop(group_jid, None)
+                await self._forget_dialog(group_jid)
 
             from_screen = not has_transcript(agent_kind, entry.get("session_id"))
             if from_screen and pane_id not in self._last_screens and status in ("idle", "done"):

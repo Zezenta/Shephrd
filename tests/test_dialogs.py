@@ -537,6 +537,42 @@ class TestDialogFlow(_Case):
             await self.coord.poll_agent_terminal_changes()
             self.assertNotIn("g@g.us", self.coord._dialogs)
 
+    async def test_dialog_answered_in_herdr_is_reported(self):
+        await self.show()
+        self.screen = "● Running…\n"
+        await self.show(first=False)
+        self.assertEqual(self.sent[-1], "✅ *[Shephrd]* Answered in Herdr.")
+        await self.show(first=False)
+        self.assertEqual(len(self.sent), 2)
+
+    async def test_dialog_answered_in_herdr_while_working_is_reported(self):
+        with patch_coordinator("fetch_recent_history", AsyncMock(return_value=[])):
+            await self.coord.poll_agent_terminal_changes()
+            self.live["agent_status"] = "working"
+            await self.coord.poll_agent_terminal_changes()
+        self.assertIn("Answered in Herdr", self.sent[-1])
+
+    async def test_answer_from_the_chat_is_not_reported_as_herdr(self):
+        await self.show()
+
+        async def answered(pane, steps):
+            self.steps.append(steps)
+            self.screen = "● Running…\n"
+            return True
+
+        self.coord.herdr.run_key_steps = answered
+        await self.coord.handle_message(self.wa("1"))
+        await self.show(first=False)
+        self.assertFalse(any("Answered in Herdr" in s for s in self.sent))
+
+    async def test_dialog_closed_with_keys_from_the_chat_is_not_reported(self):
+        await self.show()
+        self.coord.herdr.send_keys_agent = AsyncMock(return_value=True)
+        await self.coord.handle_message(self.wa("/keys esc"))
+        self.screen = "❯ "
+        await self.show(first=False)
+        self.assertFalse(any("Answered in Herdr" in s for s in self.sent))
+
 
 if __name__ == "__main__":
     unittest.main()

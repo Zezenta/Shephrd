@@ -68,11 +68,11 @@ class DialogFlow:
             if self._dialogs.get(group_jid) == sig or self._waiting_for_context(group_jid, dialog, tool_use, agent_kind):
                 return
             self._dialogs[group_jid] = sig
+            self._dialog_keyed.discard(group_jid)
             logger.info(f"Pane '{pane_id}' shows a {dialog.kind} dialog; sending it to WhatsApp ({group_jid})")
             await self._reply(group_jid, format_dialog(dialog, tool_use))
         else:
-            self._dialogs.pop(group_jid, None)
-            self._dialog_first_seen.pop(group_jid, None)
+            await self._forget_dialog(group_jid)
         if not dialog and first:
             # Not a list of choices Shephrd understands: show the screen as it is
             screen = await self.herdr.read_screen(pane_id)
@@ -82,6 +82,17 @@ class DialogFlow:
                 f"⚠️ *[Approval Needed]*\n\n{extract_question_dialog(screen)}\n\n"
                 f"_(Your reply is typed into the agent. Keys: `/keys enter`, `/keys esc`, `/keys down`)_"
             )
+
+    async def _forget_dialog(self, group_jid: str):
+        """Forgets the dialog shown in the chat. One that closed without an answer from the
+        chat was answered on the computer: the chat is told, so nobody answers it again."""
+        shown = self._dialogs.pop(group_jid, None)
+        self._dialog_first_seen.pop(group_jid, None)
+        keyed = group_jid in self._dialog_keyed
+        self._dialog_keyed.discard(group_jid)
+        if shown and not keyed and group_jid not in self._answering:
+            logger.info(f"The dialog shown in {group_jid} closed in Herdr; telling the chat")
+            await self.chat.send_message(group_jid, "✅ *[Shephrd]* Answered in Herdr.")
 
     async def _answer_dialog(self, chat_id: str, entry: dict, pane_id: str, live_agent: dict, body: str) -> bool:
         """Answers the dialog the agent shows with a WhatsApp reply. False if there is no dialog to answer."""
@@ -141,6 +152,7 @@ class DialogFlow:
             else:
                 # Answered: the same question asked again later (the same command) is sent again
                 self._dialogs.pop(chat_id, None)
+                self._dialog_keyed.discard(chat_id)
             return True
         finally:
             self._answering.discard(chat_id)

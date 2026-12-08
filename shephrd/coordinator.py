@@ -73,6 +73,7 @@ class ShephrdCoordinator(CommandHandlers, GroupSync, HistorySync, InboundMessage
         self._image_batches: dict[str, ImageBatch] = {}  # group_jid -> images waiting to be sent
         self._dialogs: dict[str, str] = {}  # group_jid -> signature of the dialog last shown in the chat
         self._answering: set[str] = set()  # group_jids whose dialog is being answered right now
+        self._dialog_keyed: set[str] = set()  # group_jids that sent keys to the dialog shown in them
         self._dialog_first_seen: dict[str, tuple[str, float]] = {}  # group_jid -> (screen signature, time)
         self._state_changed_at: dict[str, float] = {}  # pane_id -> last change of agent state
         # pane_id -> (screen when the turn started, prompt sent from WhatsApp), for agents read from the screen

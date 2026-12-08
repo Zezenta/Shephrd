@@ -57,10 +57,16 @@ class CommandHandlers:
             return
         await getattr(self, COMMAND_METHODS[cmd])(chat_id, entry, cmd, args)
 
+    def _note_keys_from_chat(self, chat_id: str) -> None:
+        # A dialog closed by keys sent from the chat was not answered in Herdr
+        if chat_id in self._dialogs:
+            self._dialog_keyed.add(chat_id)
+
     @command("stop", "cancel", "interrupt", "quit", "exit")
     async def _cmd_stop(self, chat_id: str, entry: dict, cmd: str, args: list[str]) -> None:
         target_pane = entry.get("active_pane_id")
         logger.info(f"Received stop/interrupt command '{cmd}' for pane {target_pane}")
+        self._note_keys_from_chat(chat_id)
         sent = bool(target_pane) and await self.herdr.send_keys_agent(target_pane, "C-c")
         entry["wa_in_flight"] = False
         entry["awaiting_turn_completion"] = False
@@ -136,6 +142,7 @@ class CommandHandlers:
             return
         keys = [f"C-{args[0]}"] if cmd == "ctrl" and len(args) == 1 and len(args[0]) == 1 else args
         shown = " ".join(keys)
+        self._note_keys_from_chat(chat_id)
         if await self.herdr.send_keys_agent(target_pane, *keys):
             reply = f"⌨️ *[Shephrd]* Sent key(s) `{shown}` to agent pane `{target_pane}`."
         else:

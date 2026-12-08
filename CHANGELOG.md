@@ -8,6 +8,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - WhatsApp: if Hermes Agent already has WhatsApp linked to a bot number, setup offers to share it. Hermes runs Shephrd's bridge, so no second device has to be linked. `--uninstall` puts Hermes back on its own bridge.
 
 ### Chats
+- A dialog answered on the computer is marked in its chat with "Answered in Herdr", so it does not look like it still waits for a reply.
 - Images with a caption sent to Claude sometimes stayed in its input box: the Enter came while it was still reading them. Shephrd now checks that the agent started, and presses Enter again if not.
 - Renaming a workspace in Herdr renames its agents' chats (WhatsApp group, Telegram topic, Discord channel). WhatsApp needs the updated bridge: restart it.
 - WhatsApp: you are made an admin of the community and of every agent's group, not only the bot, so you can change photos, names and settings yourself. Existing groups too, the next time Shephrd starts with the updated bridge.

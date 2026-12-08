@@ -31,6 +31,8 @@ For Claude Code the dialog comes with its full context, read from the transcript
 
 If you send a number that is not an option, text to an option that takes none, or a bare number for an option that needs text, Shephrd tells you and presses nothing.
 
+If you answer the dialog on the computer instead, the chat says `✅ Answered in Herdr`, so you know it no longer waits for you.
+
 ## Safety
 
 Before pressing anything, Shephrd checks that the dialog on screen is still the one you answered. If it changed (the agent moved on, or another dialog appeared) you receive the new one and nothing is pressed.
